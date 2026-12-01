@@ -2,6 +2,7 @@ import {
   presetWeights,
   scoreModels,
   type BenchModel,
+  type BenchmarkKey,
   type ScoreResult,
   type ScoredModel,
   type UsageStat,
@@ -62,8 +63,8 @@ export interface ValueSnapshotRow {
   q: number;
   value_score: number;
   tier: string;
-  gpqa: number;
-  tau: number;
+  gpqa: number | null;
+  tau: number | null;
   cost_per_task: number | null;
   time_per_task_s: number | null;
   usage_rank: number | null;
@@ -75,6 +76,11 @@ const round = (v: number, places: number) => {
 };
 const sig = (v: number | null) => (v == null ? null : Number(v.toPrecision(4)));
 
+const acc = (r: ScoredModel<ValueModel>, k: BenchmarkKey) => {
+  const m = r.model.metrics[k];
+  return m ? round(m.accuracy, 4) : null;
+};
+
 /** Map a scored model to its snapshot row for `day` (the benchmark snapshot date). */
 export function toSnapshotRow(r: ScoredModel<ValueModel>, day: string): ValueSnapshotRow {
   return {
@@ -83,8 +89,8 @@ export function toSnapshotRow(r: ScoredModel<ValueModel>, day: string): ValueSna
     q: round(r.quality, 2),
     value_score: round(r.score, 2),
     tier: r.tier,
-    gpqa: round(r.model.metrics.gpqa_diamond!.accuracy, 4),
-    tau: round(r.model.metrics.tau_bench_verified_airline!.accuracy, 4),
+    gpqa: acc(r, "gpqa_diamond"),
+    tau: acc(r, "tau_bench_verified_airline"),
     cost_per_task: sig(r.cost),
     time_per_task_s: sig(r.timeS),
     usage_rank: r.model.usage?.rank ?? null,

@@ -22,6 +22,7 @@ import {
   type ValueModel,
 } from "@/lib/value";
 import type { Model } from "@/lib/types";
+import type { Calibration } from "@/lib/estimates";
 
 /** TierBoard/ModelChip want a catalog Model; fill what the chip shows and null the rest. */
 function toChipModel(v: ValueModel): Model {
@@ -89,12 +90,15 @@ export default function ValueTierList({
   initialPreset,
   showUsage,
   showOpenWeights = false,
+  calibration = null,
 }: {
   models: ValueModel[];
   initialPreset: PresetKey;
   showUsage: boolean;
   /** license data was available, so the open-weights filter can work */
   showOpenWeights?: boolean;
+  /** the Epoch → OpenRouter GPQA fit behind any estimated models */
+  calibration?: Calibration | null;
 }) {
   const start = presetByKey(initialPreset) ?? presetByKey(DEFAULT_PRESET)!;
   const [preset, setPreset] = useState<PresetKey | null>(start.key);
@@ -146,6 +150,10 @@ export default function ValueTierList({
       }
     };
   }
+
+  const estimatedCount = models.filter((m) => m.estimate).length;
+  const rankedEstimated = result.models.filter((r) => r.estimated).length;
+  const measuredCount = result.models.length - rankedEstimated;
 
   const benchTotal = BENCHMARKS.reduce((s, b) => s + benchWeights[b.key], 0);
   const benchShare = (k: BenchmarkKey) =>
@@ -213,6 +221,8 @@ export default function ValueTierList({
         <p className="text-xs text-muted">
           Each point is a model. The line joins the frontier: models no other model beats on
           quality for less money. Faded points are beaten on both.
+          {estimatedCount > 0 &&
+            " Hollow dashed points are newer models OpenRouter has not benchmarked yet, estimated from Epoch AI and list prices."}
         </p>
       </section>
 
@@ -262,11 +272,41 @@ export default function ValueTierList({
         </summary>
         <div className="space-y-2 border-t border-edge p-3">
           <p>
-            Only models with results on both {BENCHMARKS.map((b) => b.label).join(" and ")} are
-            included ({result.models.length} models). Results come from OpenRouter&apos;s default
+            Models with OpenRouter results on both {BENCHMARKS.map((b) => b.label).join(" and ")} are
+            included ({measuredCount} models). Results come from OpenRouter&apos;s default
             routing where available; otherwise from an average of the providers it tested, weighted
             by number of questions (marked with *).
           </p>
+          {estimatedCount > 0 && (
+            <p>
+              OpenRouter has not benchmarked {estimatedCount} newer{" "}
+              {estimatedCount === 1 ? "model" : "models"} yet, so{" "}
+              {estimatedCount === 1 ? "it is" : "they are"} estimated (hollow, dashed points; marked
+              est. and ~ in the table). GPQA Diamond comes from{" "}
+              <a href="https://epoch.ai/benchmarks/gpqa-diamond" className="underline hover:text-foreground">
+                Epoch AI&apos;s own runs
+              </a>{" "}
+              at maximum reasoning effort
+              {calibration && (
+                <>
+                  , mapped onto OpenRouter&apos;s scale with a straight-line fit over the{" "}
+                  {calibration.n} models both have scored (OpenRouter ≈{" "}
+                  {calibration.kind === "linear"
+                    ? `${calibration.intercept.toFixed(3)} + ${calibration.slope.toFixed(3)} × Epoch`
+                    : `Epoch ${calibration.intercept >= 0 ? "+" : "−"} ${Math.abs(calibration.intercept).toFixed(3)}`}
+                  , typical miss ±{(calibration.rmse * 100).toFixed(1)} points)
+                </>
+              )}
+              . There is no independent τ²-bench airline result, so their Q is the GPQA percentile
+              alone (ranked against every model), and with GPQA weighted 0 they drop out. Cost per
+              task is the same lab&apos;s most recent benchmarked model&apos;s cost, scaled by the
+              difference in list price (or OpenRouter&apos;s median tokens per task at the
+              model&apos;s prices when the lab has none); time per task is unknown. Estimates do not
+              move the medians or the benchmark averages.
+              {rankedEstimated < estimatedCount &&
+                ` ${estimatedCount - rankedEstimated} ${estimatedCount - rankedEstimated === 1 ? "is" : "are"} left out with the current weights.`}
+            </p>
+          )}
           <p>
             Quality (Q) is each model&apos;s percentile rank on each benchmark, using the
             adjusted accuracy described below, 0 to 100, averaged
@@ -274,7 +314,7 @@ export default function ValueTierList({
           </p>
           <p>
             Cost and time are the geometric means across the two benchmarks of the average cost and
-            generation time per task. The median model costs {formatCost(result.medianCost)} and
+            generation time per task. The median {estimatedCount > 0 ? "OpenRouter-benchmarked " : ""}model costs {formatCost(result.medianCost)} and
             takes {formatSeconds(result.medianTimeS)} per task.
           </p>
           <p className="font-mono text-foreground">

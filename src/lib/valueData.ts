@@ -2,6 +2,7 @@ import "server-only";
 import { unstable_rethrow } from "next/navigation";
 import { cachedJson } from "./edgeCache";
 import {
+  BENCHMARKS,
   aggregateRows,
   isEligible,
   latestUsageRows,
@@ -18,7 +19,8 @@ export const MANIFEST_URL =
   "https://openrouter.ai/api/v1/datasets/exports/benchmark-leaderboard/latest.manifest.json";
 
 // v2: metrics carry runs/tasks and the snapshot carries permaslugs.
-const CACHE_KEY = "value-benchmarks-v2";
+// v3: the snapshot carries partial models and OpenRouter's last run date.
+const CACHE_KEY = "value-benchmarks-v3";
 const TTL_S = 6 * 60 * 60;
 
 export interface BenchmarkSnapshot {
@@ -26,6 +28,13 @@ export interface BenchmarkSnapshot {
   retrievedAt: string | null;
   /** models with results on both benchmarks */
   models: BenchModel[];
+  /** models with a result on only one benchmark: not ranked, but never estimated either */
+  partial: BenchModel[];
+  /**
+   * When OpenRouter last ran its benchmarks (the older of the per-benchmark
+   * times in the manifest's benchmark_provenance); null when not published
+   */
+  lastRunAt: string | null;
   /** model_permaslug -> model_slug pairs from every row, for mapping usage data */
   permaslugs: Record<string, string>;
 }
@@ -34,14 +43,28 @@ export type BenchmarkLoad =
   | ({ ok: true } & BenchmarkSnapshot)
   | { ok: false; error: string };
 
+interface Provenance {
+  last_run_by_benchmark?: Record<string, string | null | undefined>;
+}
+
 interface Manifest {
   files?: { json?: { url?: string } };
+  benchmark_provenance?: Provenance;
 }
 
 interface Export {
   snapshot_date?: string;
   retrieved_at?: string;
   rows?: BenchRow[];
+  benchmark_provenance?: Provenance;
+}
+
+/** The older of the per-benchmark last-run times we use, as an ISO string; null if none parse. */
+export function lastRunOf(p: Provenance | undefined): string | null {
+  const times = BENCHMARKS.map((b) => p?.last_run_by_benchmark?.[b.key])
+    .filter((t): t is string => typeof t === "string" && Number.isFinite(Date.parse(t)))
+    .sort((a, b) => Date.parse(a) - Date.parse(b));
+  return times[0] ?? null;
 }
 
 async function getJson<T>(url: string): Promise<T> {
@@ -61,7 +84,9 @@ async function fetchSnapshot(): Promise<BenchmarkSnapshot> {
   if (!Array.isArray(data.rows) || !data.snapshot_date) {
     throw new Error("benchmark export is missing rows or snapshot_date");
   }
-  const models = aggregateRows(data.rows).filter(isEligible);
+  const all = aggregateRows(data.rows);
+  const models = all.filter(isEligible);
+  const partial = all.filter((m) => !isEligible(m));
   if (models.length === 0) throw new Error("benchmark export has no models with both benchmarks");
   const permaslugs: Record<string, string> = {};
   for (const r of data.rows) {
@@ -71,6 +96,8 @@ async function fetchSnapshot(): Promise<BenchmarkSnapshot> {
     snapshotDate: data.snapshot_date,
     retrievedAt: data.retrieved_at ?? null,
     models,
+    partial,
+    lastRunAt: lastRunOf(manifest.benchmark_provenance) ?? lastRunOf(data.benchmark_provenance),
     permaslugs,
   };
 }

@@ -38,6 +38,14 @@ function ValueCell({ e }: { e: ReleaseEntry }) {
       <span className="font-mono">
         <span className="text-muted">Value</span> {e.value.score.toFixed(1)}
       </span>
+      {e.value.estimated && (
+        <span
+          className="text-muted"
+          title="Estimated from Epoch AI's GPQA Diamond and list prices; OpenRouter has not benchmarked it yet"
+        >
+          est.
+        </span>
+      )}
     </span>
   );
 }

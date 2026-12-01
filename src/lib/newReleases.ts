@@ -82,6 +82,8 @@ export interface ReleaseValue {
   tier: string;
   quality: number;
   score: number;
+  /** estimated from Epoch AI because OpenRouter has not benchmarked it yet */
+  estimated?: boolean;
 }
 
 export interface ReleaseEntry {

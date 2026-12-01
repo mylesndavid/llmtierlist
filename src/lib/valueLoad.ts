@@ -6,6 +6,8 @@ import { rankUsage, type ScoreResult, type ScoredModel, type UsageStat, type Val
 import { joinValueModels, scoreBalanced } from "./valueRows";
 import { catalogFromOpenRouter, loadOpenRouterModels } from "./openrouterCatalog";
 import type { ModelWithStats } from "./types";
+import { loadEpochGpqa, type EpochGpqaLoad } from "./epochData";
+import { buildEstimates, estimateInput, type Calibration } from "./estimates";
 
 export interface Catalog {
   /** "d1" is the real catalog with community stats; "openrouter" is the fallback without them */
@@ -45,6 +47,7 @@ interface ValueDataCommon {
    * only benchmarked ones; null when usage is unavailable.
    */
   usage: Map<string, UsageStat> | null;
+  epoch: EpochGpqaLoad;
 }
 
 export type ValueData = ValueDataCommon &
@@ -61,28 +64,38 @@ export type ValueData = ValueDataCommon &
         showUsage: boolean;
         /** at least one model has license data from the catalog */
         showOpenWeights: boolean;
+        /** OpenRouter's last benchmark run (older of the two benchmarks), ISO time; null if unpublished */
+        lastRunAt: string | null;
+        /** Epoch-based estimates included in `models` (see estimates.ts) */
+        estimates: { count: number; calibration: Calibration | null };
       }
     | { ok: false; error: string }
   );
 
 /**
  * The one value loader. Benchmarks, 7-day usage and the catalog, joined once
- * and scored with the Balanced preset. The home page, /compare, /new, /buzz
+ * and scored with the Balanced preset. Catalog models OpenRouter has not
+ * benchmarked but Epoch AI has scored on GPQA Diamond join as estimated
+ * entries (model.estimate). The home page, /compare, /new, /buzz
  * and /api/value.json all read from here, so a model's tier, Q and value
  * score are the same on every page. Pass `catalog` when the caller already
  * loaded it. Never throws.
  */
 export async function loadValueData(catalog?: Catalog): Promise<ValueData> {
-  const [bench, usageLoad, cat] = await Promise.all([
+  const [bench, usageLoad, cat, epoch] = await Promise.all([
     loadBenchmarks(),
     loadUsage(),
     catalog ?? loadCatalog(),
+    loadEpochGpqa(),
   ]);
   const usage = usageLoad.ok ? rankUsage(usageLoad.rows, bench.ok ? bench.permaslugs : {}) : null;
-  const common: ValueDataCommon = { bench, usageLoad, catalog: cat, usage };
+  const common: ValueDataCommon = { bench, usageLoad, catalog: cat, usage, epoch };
   if (!bench.ok) return { ...common, ok: false, error: bench.error };
 
-  const models = joinValueModels(bench.models, cat.byId, usage);
+  const est = epoch.ok
+    ? buildEstimates(estimateInput(bench, cat.models, epoch.byId))
+    : { calibration: null, models: [] };
+  const models = joinValueModels([...bench.models, ...est.models], cat.byId, usage);
   const result = scoreBalanced(models);
   return {
     ...common,
@@ -94,5 +107,7 @@ export async function loadValueData(catalog?: Catalog): Promise<ValueData> {
     byId: new Map(result.models.map((r) => [r.model.id, r])),
     showUsage: usage != null,
     showOpenWeights: models.some((m) => m.openWeights != null),
+    lastRunAt: bench.lastRunAt ?? null,
+    estimates: { count: est.models.length, calibration: est.calibration },
   };
 }
