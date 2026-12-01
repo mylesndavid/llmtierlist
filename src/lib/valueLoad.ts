@@ -3,11 +3,12 @@ import { unstable_rethrow } from "next/navigation";
 import { getBaseModelsWithStats } from "./data";
 import { loadBenchmarks, loadUsage, type BenchmarkLoad, type UsageLoad } from "./valueData";
 import { rankUsage, type ScoreResult, type ScoredModel, type UsageStat, type ValueModel } from "./value";
-import { joinValueModels, scoreBalanced } from "./valueRows";
+import { joinValueModels, scoreBalanced, withEci } from "./valueRows";
 import { catalogFromOpenRouter, loadOpenRouterModels } from "./openrouterCatalog";
 import type { ModelWithStats } from "./types";
-import { loadEpochGpqa, type EpochGpqaLoad } from "./epochData";
-import { buildEstimates, estimateInput, type Calibration } from "./estimates";
+import { loadEpochEci, type EciLoad } from "./epochData";
+import { buildEstimates, estimateInput } from "./estimates";
+import type { EciFit } from "./eci";
 
 export interface Catalog {
   /** "d1" is the real catalog with community stats; "openrouter" is the fallback without them */
@@ -47,7 +48,7 @@ interface ValueDataCommon {
    * only benchmarked ones; null when usage is unavailable.
    */
   usage: Map<string, UsageStat> | null;
-  epoch: EpochGpqaLoad;
+  eci: EciLoad;
 }
 
 export type ValueData = ValueDataCommon &
@@ -66,37 +67,46 @@ export type ValueData = ValueDataCommon &
         showOpenWeights: boolean;
         /** OpenRouter's last benchmark run (older of the two benchmarks), ISO time; null if unpublished */
         lastRunAt: string | null;
-        /** Epoch-based estimates included in `models` (see estimates.ts) */
-        estimates: { count: number; calibration: Calibration | null };
+        /** models OpenRouter has not benchmarked, included in `models` with an Epoch ECI and an estimated cost (see estimates.ts) */
+        estimates: { count: number };
+        /** how quality was sourced for the ranked models (Balanced preset; the same for every preset) */
+        quality: {
+          /** ranked models with Epoch's own ECI */
+          withEci: number;
+          /** ranked models whose ECI is estimated from OpenRouter's GPQA and τ² */
+          estimatedEci: number;
+          fit: EciFit | null;
+        };
       }
     | { ok: false; error: string }
   );
 
 /**
- * The one value loader. Benchmarks, 7-day usage and the catalog, joined once
- * and scored with the Balanced preset. Catalog models OpenRouter has not
- * benchmarked but Epoch AI has scored on GPQA Diamond join as estimated
- * entries (model.estimate). The home page, /compare, /new, /buzz
- * and /api/value.json all read from here, so a model's tier, Q and value
- * score are the same on every page. Pass `catalog` when the caller already
- * loaded it. Never throws.
+ * The one value loader. Benchmarks, Epoch Capabilities Index, 7-day usage and
+ * the catalog, joined once and scored with the Balanced preset. Catalog models
+ * OpenRouter has not benchmarked but Epoch AI has an ECI for join as entries
+ * with an estimated cost (model.estimate). The home page, /compare, /new,
+ * /buzz and /api/value.json all read from here, so a model's tier, Q and
+ * value score are the same on every page. Without the ECI nothing can be
+ * ranked, so that is reported like missing benchmarks (ok: false). Pass
+ * `catalog` when the caller already loaded it. Never throws.
  */
 export async function loadValueData(catalog?: Catalog): Promise<ValueData> {
-  const [bench, usageLoad, cat, epoch] = await Promise.all([
+  const [bench, usageLoad, cat, eci] = await Promise.all([
     loadBenchmarks(),
     loadUsage(),
     catalog ?? loadCatalog(),
-    loadEpochGpqa(),
+    loadEpochEci(),
   ]);
   const usage = usageLoad.ok ? rankUsage(usageLoad.rows, bench.ok ? bench.permaslugs : {}) : null;
-  const common: ValueDataCommon = { bench, usageLoad, catalog: cat, usage, epoch };
+  const common: ValueDataCommon = { bench, usageLoad, catalog: cat, usage, eci };
   if (!bench.ok) return { ...common, ok: false, error: bench.error };
+  if (!eci.ok) return { ...common, ok: false, error: `Epoch Capabilities Index unavailable: ${eci.error}` };
 
-  const est = epoch.ok
-    ? buildEstimates(estimateInput(bench, cat.models, epoch.byId))
-    : { calibration: null, models: [] };
-  const models = joinValueModels([...bench.models, ...est.models], cat.byId, usage);
+  const est = buildEstimates(estimateInput(bench, cat.models, eci.byId));
+  const models = joinValueModels([...withEci(bench.models, eci.byId), ...est], cat.byId, usage);
   const result = scoreBalanced(models);
+  const estimatedEci = result.models.filter((r) => r.eciEstimated).length;
   return {
     ...common,
     ok: true,
@@ -108,6 +118,7 @@ export async function loadValueData(catalog?: Catalog): Promise<ValueData> {
     showUsage: usage != null,
     showOpenWeights: models.some((m) => m.openWeights != null),
     lastRunAt: bench.lastRunAt ?? null,
-    estimates: { count: est.models.length, calibration: est.calibration },
+    estimates: { count: est.length },
+    quality: { withEci: result.models.length - estimatedEci, estimatedEci, fit: result.eciFit },
   };
 }

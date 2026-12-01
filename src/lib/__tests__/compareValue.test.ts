@@ -1,11 +1,27 @@
 import { describe, expect, it } from "vitest";
 import fixture from "./fixtures/or-bench-sample.json";
 import { aggregateRows, isEligible, type BenchRow, type UsageStat } from "../value";
-import { joinValueModels, scoreBalanced, toSnapshotRow, type CatalogRef } from "../valueRows";
+import { joinValueModels, scoreBalanced, toSnapshotRow, withEci, type CatalogRef } from "../valueRows";
 import { buildVerdict, costRatioPhrase, verdictSide } from "../compareVerdict";
 import { frontierPairs, popularComparisons, similarPricePairs } from "../popularPairs";
 
-const bench = aggregateRows(fixture.rows as BenchRow[]).filter(isEligible);
+// Epoch ECI for every fixture model, rising with its OpenRouter accuracies.
+const bench = (() => {
+  const models = aggregateRows(fixture.rows as BenchRow[]).filter(isEligible);
+  const eci = Object.fromEntries(
+    models.map((m) => [
+      m.id,
+      {
+        value: 100 + 50 * m.metrics.gpqa_diamond!.accuracy + 20 * m.metrics.tau_bench_verified_airline!.accuracy,
+        ciLow: null,
+        ciHigh: null,
+        version: null,
+        date: null,
+      },
+    ])
+  );
+  return withEci(models, eci);
+})();
 const catalog = new Map<string, CatalogRef>(
   bench.map((m) => [
     m.id,
@@ -86,17 +102,19 @@ describe("buildVerdict", () => {
   it("leads with the cheaper model and states the whole-point quality gap", () => {
     expect(
       buildVerdict({ name: "Big", quality: 80.2, cost: 0.03 }, { name: "Small", quality: 77.4, cost: 0.01 })
-    ).toBe("Small scores 3 points lower on quality than Big, at a third of the cost per task.");
+    ).toBe(
+      "Small scores 3 points lower on quality (Epoch Capabilities Index percentile) than Big, at a third of the cost per task."
+    );
     expect(
       buildVerdict({ name: "A", quality: 70, cost: 0.02 }, { name: "B", quality: 69.6, cost: 0.04 })
-    ).toBe("A matches B on quality, at half the cost per task.");
+    ).toBe("A matches B on quality (Epoch Capabilities Index percentile), at half the cost per task.");
     expect(
       buildVerdict({ name: "A", quality: 71, cost: 0.02 }, { name: "B", quality: 70, cost: 0.04 })
-    ).toBe("A scores 1 point higher on quality than B, at half the cost per task.");
+    ).toBe("A scores 1 point higher on quality (Epoch Capabilities Index percentile) than B, at half the cost per task.");
   });
   it("falls back to quality only when a cost is missing", () => {
     expect(buildVerdict({ name: "A", quality: 60, cost: null }, { name: "B", quality: 65, cost: 0.1 })).toBe(
-      "B scores 5 points higher on quality than A. Cost per task is not published for A."
+      "B scores 5 points higher on quality (Epoch Capabilities Index percentile) than A. Cost per task is not published for A."
     );
   });
 

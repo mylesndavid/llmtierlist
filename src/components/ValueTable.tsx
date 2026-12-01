@@ -16,6 +16,7 @@ import {
   type BenchmarkKey,
 } from "@/lib/value";
 import { estimateCostTitle } from "@/lib/estimates";
+import { eciTitle, estimatedEciTitle, type EciFit } from "@/lib/eci";
 import {
   CHEAP_COST,
   DEFAULT_SORT,
@@ -45,7 +46,13 @@ const COLUMNS: Array<{ key: ColumnKey; label: string; title?: string; align?: "r
   { key: "tier", label: "Tier" },
   { key: "name", label: "Model" },
   { key: "score", label: "Score", title: "Value score", align: "right" },
-  { key: "quality", label: "Q", title: "Quality: benchmark percentile, 0–100", align: "right" },
+  {
+    key: "quality",
+    label: "Q",
+    title: "Quality: percentile rank by Epoch Capabilities Index, 0–100",
+    align: "right",
+  },
+  { key: "eci", label: "ECI", title: "Epoch Capabilities Index (est. = estimated from GPQA and τ²)", align: "right" },
   { key: "gpqa", label: "GPQA", align: "right" },
   { key: "tau", label: "τ²", align: "right" },
   { key: "cost", label: "Cost/task", align: "right" },
@@ -64,19 +71,20 @@ function Pinned({ show }: { show: boolean }) {
   ) : null;
 }
 
-/** GPQA for a model OpenRouter has not benchmarked: Epoch AI's score mapped onto OpenRouter's scale. */
-function EstimatedAccuracy({ r, k }: { r: Row; k: BenchmarkKey }) {
-  const m = r.model.metrics[k]!;
-  const e = r.model.estimate!;
-  const run = [e.epochVersion, e.epochDate].filter(Boolean).join(", ");
-  const title =
-    `Epoch AI, adjusted to OpenRouter's scale. Epoch AI's own result: ${formatPct(e.epochGpqa)}` +
-    `${run ? ` (${run})` : ""}. OpenRouter has not benchmarked this model yet.` +
-    ` Adjusted for ranking: ${formatPct(r.adjusted[k] ?? m.accuracy)}`;
+/** The ECI behind Q: Epoch's own (CI in the tooltip) or estimated from GPQA and τ². */
+function Eci({ r, fit }: { r: Row; fit: EciFit | null }) {
+  if (r.eciEstimated) {
+    const title = estimatedEciTitle(r.eci, r.adjusted.gpqa_diamond, r.adjusted.tau_bench_verified_airline, fit);
+    return (
+      <span className="cursor-help" title={title}>
+        {r.eci.toFixed(1)}
+        <sup className="ml-0.5 text-muted">est.</sup>
+      </span>
+    );
+  }
   return (
-    <span className="cursor-help" title={title}>
-      {formatPct(m.accuracy)}
-      <sup className="ml-0.5 text-muted">est.</sup>
+    <span className="cursor-help" title={r.model.eci ? eciTitle(r.model.eci) : undefined}>
+      {r.eci.toFixed(1)}
     </span>
   );
 }
@@ -85,11 +93,20 @@ function EstimatedAccuracy({ r, k }: { r: Row; k: BenchmarkKey }) {
 function Accuracy({ r, k }: { r: Row; k: BenchmarkKey }) {
   const m = r.model.metrics[k];
   if (!m) {
-    return <Dash title="OpenRouter has not run this benchmark on this model, and no independent result is available" />;
+    return (
+      <Dash
+        title={
+          r.costEstimated
+            ? "OpenRouter has not benchmarked this model yet"
+            : "OpenRouter has not run this benchmark on this model"
+        }
+      />
+    );
   }
-  if (r.estimated) return <EstimatedAccuracy r={r} k={k} />;
   const thin = isThin(m);
-  const title = `${sampleLabel(m)}. Adjusted for ranking: ${formatPct(r.adjusted[k] ?? m.accuracy)}`;
+  const title = r.eciEstimated
+    ? `${sampleLabel(m)}. Adjusted for sample size, as used for the ECI estimate: ${formatPct(r.adjusted[k] ?? m.accuracy)}`
+    : `${sampleLabel(m)}. Information only: quality comes from Epoch AI's ECI`;
   return (
     <span className="cursor-help" title={title}>
       {formatPct(m.accuracy)}
@@ -178,9 +195,12 @@ export default function ValueTable({
   showUsage,
   medianTimeS,
   showOpenWeights = false,
+  eciFit = null,
 }: {
   rows: Row[];
   showUsage: boolean;
+  /** the GPQA + τ² → ECI fit, for the tooltips of estimated ECIs */
+  eciFit?: EciFit | null;
   /** median time per task, for the "Fast" filter */
   medianTimeS: number | null;
   /** show the open-weights chip (only when license data was available) */
@@ -193,7 +213,8 @@ export default function ValueTable({
   // Optional columns appear once their data is wired in (field present on any row).
   const showSentiment = rows.some((r) => r.model.sentiment !== undefined);
   const showArena = rows.some((r) => r.model.arena !== undefined);
-  const anyEstimated = rows.some((r) => r.estimated);
+  const anyCostEstimated = rows.some((r) => r.costEstimated);
+  const anyEciEstimated = rows.some((r) => r.eciEstimated);
   const columns = COLUMNS.filter(
     (c) =>
       (c.key !== "usage" || showUsage) &&
@@ -334,6 +355,9 @@ export default function ValueTable({
                 <td className="px-2 py-1.5 text-right font-mono">{r.score.toFixed(1)}</td>
                 <td className="px-2 py-1.5 text-right font-mono">{r.quality.toFixed(1)}</td>
                 <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
+                  <Eci r={r} fit={eciFit} />
+                </td>
+                <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
                   <Accuracy r={r} k="gpqa_diamond" />
                 </td>
                 <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
@@ -343,7 +367,7 @@ export default function ValueTable({
                   <Cost r={r} />
                 </td>
                 <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
-                  {r.estimated ? <Dash title="Not measured: OpenRouter has not benchmarked this model yet" /> : formatSeconds(r.timeS)}
+                  {r.costEstimated ? <Dash title="Not measured: OpenRouter has not benchmarked this model yet" /> : formatSeconds(r.timeS)}
                 </td>
                 {showUsage && (
                   <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
@@ -420,17 +444,26 @@ export default function ValueTable({
       )}
 
       <p className="text-xs text-muted">
-        * No default-routing run for that benchmark; the figure is an average over the providers
-        OpenRouter pinned, weighted by questions. † Thin sample: the 95% interval is wider than ±5 points.
-        Accuracy shown is the raw result; hover for runs, tasks and the adjusted value used for
-        ranking. Scores from few tasks are pulled toward the benchmark average before ranking, so a lucky small sample can&apos;t top the list. (Each result is blended with the benchmark
-        average as if that average had {SHRINK_TASKS} more tasks.) A dash means the dataset has no value.
-        {anyEstimated && (
+        Q ranks models by Epoch AI&apos;s Capabilities Index (ECI); hover an ECI for Epoch&apos;s
+        interval.
+        {anyEciEstimated && (
           <>
             {" "}
-            <span className="font-mono">est.</span> marks a model OpenRouter has not benchmarked yet: its GPQA
-            is Epoch AI&apos;s result adjusted to OpenRouter&apos;s scale, it has no τ² result, and its cost
-            (shown as ~) is estimated from list prices.
+            <span className="font-mono">est.</span> marks an ECI estimated from OpenRouter&apos;s GPQA
+            and τ² because Epoch has not scored the model; hover for the fit.
+          </>
+        )}{" "}
+        GPQA and τ² are OpenRouter&apos;s raw results, shown for information; with cost and time per
+        task they come from OpenRouter&apos;s benchmark runs. * No default-routing run for that
+        benchmark; the figure is an average over the providers OpenRouter pinned, weighted by
+        questions. † Thin sample: the 95% interval is wider than ±5 points. Before an ECI is
+        estimated, results from few tasks are pulled toward the benchmark average (as if that average
+        had {SHRINK_TASKS} more tasks). A dash means there is no value.
+        {anyCostEstimated && (
+          <>
+            {" "}
+            A cost shown with ~ is estimated from list prices for a model OpenRouter has not
+            benchmarked yet; it has no GPQA, τ² or time.
           </>
         )}
       </p>

@@ -3,7 +3,7 @@ import type { ScoredModel, ValueModel } from "./value";
 /** The fields a verdict is built from. Taken straight from a scored row. */
 export interface VerdictSide {
   name: string;
-  quality: number; // Q, 0–100
+  quality: number; // Q, 0–100: percentile rank by Epoch Capabilities Index
   cost: number | null; // USD per task
 }
 
@@ -33,10 +33,13 @@ function points(n: number): string {
   return `${n} point${n === 1 ? "" : "s"}`;
 }
 
+/** How Q is defined, named once in each verdict. */
+export const QUALITY_BASIS = "Epoch Capabilities Index percentile";
+
 /**
  * One plain sentence comparing two models on quality and cost per task.
  * The cheaper model is the subject; with no usable cost, the higher-quality
- * one is. Quality gaps are whole Q points.
+ * one is. Quality gaps are whole Q points (percentile points of the ECI).
  */
 export function buildVerdict(a: VerdictSide, b: VerdictSide): string {
   const haveCost = a.cost != null && b.cost != null && a.cost > 0 && b.cost > 0;
@@ -51,8 +54,8 @@ export function buildVerdict(a: VerdictSide, b: VerdictSide): string {
   const gap = Math.round(s.quality - o.quality);
   const quality =
     gap === 0
-      ? `matches ${o.name} on quality`
-      : `scores ${points(Math.abs(gap))} ${gap > 0 ? "higher" : "lower"} on quality than ${o.name}`;
+      ? `matches ${o.name} on quality (${QUALITY_BASIS})`
+      : `scores ${points(Math.abs(gap))} ${gap > 0 ? "higher" : "lower"} on quality (${QUALITY_BASIS}) than ${o.name}`;
 
   if (!haveCost) {
     const missing = [a, b].filter((m) => m.cost == null || !(m.cost > 0)).map((m) => m.name);

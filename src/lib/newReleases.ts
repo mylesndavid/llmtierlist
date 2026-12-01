@@ -82,8 +82,22 @@ export interface ReleaseValue {
   tier: string;
   quality: number;
   score: number;
-  /** estimated from Epoch AI because OpenRouter has not benchmarked it yet */
-  estimated?: boolean;
+  /** OpenRouter has not benchmarked it yet: cost per task estimated from list prices */
+  costEstimated?: boolean;
+  /** Epoch has not scored it: ECI (so Q) estimated from OpenRouter's GPQA and τ² */
+  eciEstimated?: boolean;
+}
+
+/** Tooltip for a release whose value numbers rest on an estimate; null when nothing is estimated. */
+export function releaseEstimateNote(v: ReleaseValue): string | null {
+  const parts: string[] = [];
+  if (v.eciEstimated) {
+    parts.push("Quality estimated from OpenRouter's GPQA and τ²: Epoch AI has not scored it on its Capabilities Index yet");
+  }
+  if (v.costEstimated) {
+    parts.push("Cost per task estimated from list prices: OpenRouter has not benchmarked it yet");
+  }
+  return parts.length ? parts.join(". ") : null;
 }
 
 export interface ReleaseEntry {

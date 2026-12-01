@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/data", () => ({ getBaseModelsWithStats: vi.fn() }));
+vi.mock("@/lib/epochData", () => ({ loadEpochEci: vi.fn() }));
 
 import benchFixture from "./fixtures/or-bench-sample.json";
 import orCatalog from "./fixtures/or-catalog-sample.json";
 import { getBaseModelsWithStats } from "@/lib/data";
+import { loadEpochEci } from "@/lib/epochData";
 import { aggregateRows, isEligible, presetWeights, scoreModels, type BenchRow } from "../value";
 import { MANIFEST_URL, USAGE_MANIFEST_URL, resetBenchmarkMemoryCache, resetUsageMemoryCache } from "../valueData";
 import { resetCatalogMemoryCache } from "../openrouterCatalog";
@@ -13,11 +15,16 @@ import { topModels } from "../buzzData";
 import type { ModelWithStats } from "../types";
 
 const getCatalog = vi.mocked(getBaseModelsWithStats);
+const getEci = vi.mocked(loadEpochEci);
 
 const BENCH_DATA_URL = "https://openrouter.ai/api/v1/datasets/exports/benchmark-leaderboard/2026-10-28.json";
 const USAGE_DATA_URL = "https://openrouter.ai/api/v1/datasets/exports/rankings-daily/2026-10-28.json";
 const bench = aggregateRows(benchFixture.rows as BenchRow[]).filter(isEligible);
 const [first, second] = bench;
+// Epoch ECI for every fixture model but the last, which gets no estimate (too few to fit) and is not ranked.
+const eciById = Object.fromEntries(
+  bench.slice(0, -1).map((m, i) => [m.id, { value: 150 + i, ciLow: null, ciHigh: null, version: null, date: null }])
+);
 
 // 7 days of usage: one benchmarked model and one that is not benchmarked
 const usageRows = Array.from({ length: 7 }, (_, i) => [
@@ -59,6 +66,8 @@ describe("loadValueData", () => {
     resetUsageMemoryCache();
     resetCatalogMemoryCache();
     getCatalog.mockReset();
+    getEci.mockReset();
+    getEci.mockResolvedValue({ ok: true, byId: eciById, source: "d1" });
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
   afterEach(() => {
@@ -90,6 +99,23 @@ describe("loadValueData", () => {
       v.result.models.map((r) => [r.model.id, r.tier, r.score])
     );
     expect(v.byId.get(first.id)!.score).toBe(v.result.models.find((r) => r.model.id === first.id)!.score);
+    // quality is Epoch's ECI; the model without one is not ranked
+    expect(v.byId.get(first.id)!.eci).toBe(150);
+    expect(v.byId.has(bench[bench.length - 1].id)).toBe(false);
+    expect(v.quality).toEqual({ withEci: bench.length - 1, estimatedEci: 0, fit: null });
+  });
+
+  it("reports the ranking unavailable without the Epoch Capabilities Index", async () => {
+    stubFetch();
+    getCatalog.mockResolvedValueOnce([]);
+    getEci.mockResolvedValueOnce({ ok: false, error: "D1 down" });
+    const v = await loadValueData();
+    expect(v.ok).toBe(false);
+    if (v.ok) return;
+    expect(v.error).toContain("Epoch Capabilities Index unavailable");
+    // usage and benchmarks stay available to pages that only need those
+    expect(v.bench.ok).toBe(true);
+    expect(v.usage?.get("acme/unbenchmarked")?.rank).toBe(1);
   });
 
   it("falls back to the OpenRouter list when D1 is unreachable", async () => {

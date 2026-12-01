@@ -51,7 +51,8 @@ export default async function NewModelsPage({
           <Link href="/" className="underline hover:text-foreground">
             value tier list
           </Link>
-          .
+          : Q ranks Epoch AI&apos;s Capabilities Index, cost and time come from OpenRouter&apos;s
+          benchmark runs. est. marks a model whose quality or cost is estimated; hover it for which.
         </p>
       </div>
 
@@ -91,7 +92,8 @@ export default async function NewModelsPage({
           OpenRouter
         </a>
         . Free, batch and rolling-alias listings are folded into their model.
-        {load.valueSnapshot && <> Benchmark snapshot {load.valueSnapshot}.</>}
+        {load.valueSnapshot && <> Benchmark snapshot {load.valueSnapshot}.</>} Quality: Epoch AI&apos;s
+        Capabilities Index, CC BY 4.0.
       </p>
     </div>
   );

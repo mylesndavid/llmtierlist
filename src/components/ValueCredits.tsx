@@ -1,22 +1,37 @@
 import { BENCHMARKS } from "@/lib/value";
+import { ECI_URL } from "@/lib/eci";
 import type { BenchmarkLoad, UsageLoad } from "@/lib/valueData";
 
 const CC_BY = "https://creativecommons.org/licenses/by/4.0/";
 
-/** CC BY attribution for the OpenRouter benchmark and rankings datasets, and Epoch AI when estimates are shown. */
+/** CC BY attribution for Epoch AI's Capabilities Index and the OpenRouter benchmark and rankings datasets. */
 export default function ValueCredits({
   bench,
   usage,
-  epoch = false,
+  eci = false,
 }: {
   bench: BenchmarkLoad;
   usage: UsageLoad;
-  /** estimated models use Epoch AI's GPQA Diamond results */
-  epoch?: boolean;
+  /** the ranking (quality from Epoch AI's ECI) is shown */
+  eci?: boolean;
 }) {
   return (
     <p className="text-xs text-muted">
-      Benchmark data:{" "}
+      {eci && (
+        <>
+          Quality:{" "}
+          <a href={ECI_URL} className="underline hover:text-foreground">
+            Epoch Capabilities Index by Epoch AI (epoch.ai)
+          </a>
+          ,{" "}
+          <a href={CC_BY} className="underline hover:text-foreground">
+            CC BY 4.0
+          </a>
+          ; estimated from OpenRouter&apos;s GPQA Diamond and τ²-bench airline results where Epoch
+          has no score.{" "}
+        </>
+      )}
+      Benchmark data (cost and time per task):{" "}
       <a href="https://openrouter.ai" className="underline hover:text-foreground">
         OpenRouter (openrouter.ai)
       </a>
@@ -45,19 +60,6 @@ export default function ValueCredits({
             CC BY 4.0
           </a>
           , snapshot {usage.snapshotDate}.
-        </>
-      )}
-      {epoch && (
-        <>
-          {" "}Estimates for models OpenRouter has not benchmarked:{" "}
-          <a href="https://epoch.ai/benchmarks/gpqa-diamond" className="underline hover:text-foreground">
-            GPQA Diamond results by Epoch AI (epoch.ai)
-          </a>
-          ,{" "}
-          <a href={CC_BY} className="underline hover:text-foreground">
-            CC BY 4.0
-          </a>
-          , adjusted to OpenRouter&apos;s scale.
         </>
       )}
     </p>

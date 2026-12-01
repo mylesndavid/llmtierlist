@@ -8,28 +8,24 @@ import {
   type CostBasis,
   type ModelEstimate,
 } from "./value";
+import type { EciScore } from "./eci";
 
 /**
- * Estimated entries for models OpenRouter lists but has not benchmarked.
- * Pure functions only (no I/O); valueLoad.ts feeds them.
+ * Entries for models OpenRouter lists but has not benchmarked. Pure functions
+ * only (no I/O); valueLoad.ts feeds them.
  *
- * GPQA Diamond comes from Epoch AI's own runs, mapped onto OpenRouter's scale
- * with a least-squares line fitted over the models both have scored. There is
- * no outside source for τ²-bench airline, so that benchmark stays empty and Q
- * uses GPQA alone (see qualityOfAvailable). Cost per task is scaled from the
- * same lab's most recent benchmarked model by list price. Time per task is
- * unknown. Nothing is invented: no price means no cost.
+ * Quality for these comes from Epoch AI's Capabilities Index, so only models
+ * Epoch has scored under that exact id are added. Cost per task is scaled
+ * from the same lab's most recent benchmarked model by list price. Time per
+ * task, GPQA and τ² are unknown. Nothing is invented: no price means no cost.
  */
-
-/** Questions in GPQA Diamond; Epoch runs the full set, so shrinkage treats an estimate as one full run. */
-export const EPOCH_GPQA_QUESTIONS = 198;
 
 /**
  * Only models released at most this many days before OpenRouter's last
- * benchmark run (or any time after it) are estimated. A model released well
+ * benchmark run (or any time after it) are added. A model released well
  * before the last run that OpenRouter still has no results for was left out
  * on purpose (mostly older models it never added to its benchmark set), not
- * missed because the runs stopped, so it is not filled in from Epoch.
+ * missed because the runs stopped, so it is not filled in.
  */
 export const ESTIMATE_WINDOW_DAYS = 60;
 
@@ -38,52 +34,6 @@ export function estimateCutoff(anchor: string | null, days = ESTIMATE_WINDOW_DAY
   const t = anchor ? Date.parse(anchor.length === 10 ? `${anchor}T00:00:00Z` : anchor) : NaN;
   if (!Number.isFinite(t)) return null;
   return new Date(t - days * 86_400_000).toISOString().slice(0, 10);
-}
-
-/** Below this many models scored by both, the fit falls back to a mean offset. */
-export const MIN_FIT_OVERLAP = 20;
-
-export interface Calibration {
-  kind: "linear" | "offset";
-  /** OpenRouter ≈ intercept + slope × Epoch */
-  slope: number;
-  intercept: number;
-  /** models scored by both */
-  n: number;
-  /** root-mean-square residual of the fit, in accuracy (0–1) */
-  rmse: number;
-}
-
-/**
- * Least-squares line from Epoch scores (x) to OpenRouter scores (y). Falls
- * back to y = x + mean(y − x) with fewer than `minOverlap` pairs, or when the
- * Epoch scores do not vary. Null with no pairs at all.
- */
-export function fitCalibration(
-  pairs: Array<{ epoch: number; or: number }>,
-  minOverlap = MIN_FIT_OVERLAP
-): Calibration | null {
-  const ps = pairs.filter((p) => Number.isFinite(p.epoch) && Number.isFinite(p.or));
-  const n = ps.length;
-  if (n === 0) return null;
-  const mx = ps.reduce((s, p) => s + p.epoch, 0) / n;
-  const my = ps.reduce((s, p) => s + p.or, 0) / n;
-  let sxx = 0;
-  let sxy = 0;
-  for (const p of ps) {
-    sxx += (p.epoch - mx) ** 2;
-    sxy += (p.epoch - mx) * (p.or - my);
-  }
-  const linear = n >= minOverlap && sxx > 1e-12;
-  const slope = linear ? sxy / sxx : 1;
-  const intercept = linear ? my - slope * mx : my - mx;
-  const rmse = Math.sqrt(ps.reduce((s, p) => s + (p.or - (intercept + slope * p.epoch)) ** 2, 0) / n);
-  return { kind: linear ? "linear" : "offset", slope, intercept, n, rmse };
-}
-
-/** Map an Epoch score onto OpenRouter's scale, clamped to 0–1. */
-export function applyCalibration(c: Calibration, epoch: number): number {
-  return Math.min(1, Math.max(0, c.intercept + c.slope * epoch));
 }
 
 /** Catalog fields the estimates need. Prices are USD per 1M tokens. */
@@ -95,13 +45,6 @@ export interface PriceRef {
   release_date: string | null;
   price_in: number | null;
   price_out: number | null;
-}
-
-/** Epoch's GPQA Diamond result for one OpenRouter id. */
-export interface EpochGpqa {
-  score: number; // 0–1
-  version: string | null;
-  date: string | null;
 }
 
 export interface TokenMix {
@@ -249,12 +192,10 @@ export interface EstimateInput {
   measured: BenchModel[];
   /** every model with any OpenRouter result, including partial ones; these never get estimates */
   benchmarkedIds: Set<string>;
-  /** OpenRouter GPQA accuracy for every model that has one, for the calibration fit */
-  orGpqa: Map<string, number>;
   /** the site catalog (OpenRouter's list) with prices */
   catalog: PriceRef[];
-  /** Epoch GPQA Diamond by OpenRouter id, as the matcher stored it */
-  epoch: Map<string, EpochGpqa>;
+  /** Epoch Capabilities Index by OpenRouter id, as the matcher stored it */
+  eci: Map<string, EciScore>;
   /**
    * Earliest catalog release date (YYYY-MM-DD) to estimate; models released
    * before it, or without a release date, are skipped. Null estimates any age.
@@ -262,25 +203,12 @@ export interface EstimateInput {
   releasedSince: string | null;
 }
 
-export interface EstimateResult {
-  calibration: Calibration | null;
-  models: BenchModel[];
-}
-
 /**
- * Build estimated models: every catalog model released since
- * `releasedSince`, without any OpenRouter result, that Epoch scored on GPQA
- * Diamond under that exact id.
+ * Build entries for every catalog model released since `releasedSince`,
+ * without any OpenRouter result, that Epoch has an ECI for under that exact
+ * id. Each carries its ECI and an estimated cost per task.
  */
-export function buildEstimates(input: EstimateInput): EstimateResult {
-  const pairs: Array<{ epoch: number; or: number }> = [];
-  for (const [id, or] of input.orGpqa) {
-    const e = input.epoch.get(id);
-    if (e) pairs.push({ epoch: e.score, or });
-  }
-  const calibration = fitCalibration(pairs);
-  if (!calibration) return { calibration, models: [] };
-
+export function buildEstimates(input: EstimateInput): BenchModel[] {
   const prices = new Map(input.catalog.map((c) => [c.id, c]));
   const ctx: CostContext = { measured: input.measured.filter(isEligible), prices };
   const mix = medianMix(ctx);
@@ -289,37 +217,20 @@ export function buildEstimates(input: EstimateInput): EstimateResult {
   for (const c of input.catalog) {
     if (!isEstimable(c.id) || input.benchmarkedIds.has(c.id)) continue;
     if (input.releasedSince && !(c.release_date && c.release_date >= input.releasedSince)) continue;
-    const e = input.epoch.get(c.id);
-    if (!e || !Number.isFinite(e.score)) continue;
+    const eci = input.eci.get(c.id);
+    if (!eci || !Number.isFinite(eci.value)) continue;
     const { cost, basis } = estimateCost(c, ctx, mix);
-    const estimate: ModelEstimate = {
-      source: "epoch",
-      epochGpqa: e.score,
-      epochVersion: e.version,
-      epochDate: e.date,
-      cost,
-      costBasis: basis,
-    };
     models.push({
       id: c.id,
       name: c.name,
       vendor: c.vendor,
       vendorSlug: c.vendor_slug,
-      metrics: {
-        gpqa_diamond: {
-          accuracy: applyCalibration(calibration, e.score),
-          cost: null,
-          durationMs: null,
-          outputTokens: null,
-          pinned: false,
-          runs: 1,
-          tasks: EPOCH_GPQA_QUESTIONS,
-        },
-      },
-      estimate,
+      metrics: {},
+      eci,
+      estimate: { cost, costBasis: basis },
     });
   }
-  return { calibration, models: models.sort((a, b) => a.id.localeCompare(b.id)) };
+  return models.sort((a, b) => a.id.localeCompare(b.id));
 }
 
 /** Tooltip text explaining how an estimated cost per task was derived. */
@@ -341,21 +252,18 @@ export interface SnapshotForEstimates {
   lastRunAt?: string | null;
 }
 
-/** Assemble buildEstimates' input from the benchmark snapshot, catalog and Epoch scores. */
+/** Assemble buildEstimates' input from the benchmark snapshot, catalog and Epoch ECI scores. */
 export function estimateInput(
   snap: SnapshotForEstimates,
   catalog: PriceRef[],
-  epoch: Record<string, EpochGpqa>
+  eci: Record<string, EciScore>
 ): EstimateInput {
   const all = [...snap.models, ...(snap.partial ?? [])];
   return {
     measured: snap.models,
     benchmarkedIds: new Set(all.map((m) => m.id)),
-    orGpqa: new Map(
-      all.flatMap((m) => (m.metrics.gpqa_diamond ? [[m.id, m.metrics.gpqa_diamond.accuracy] as const] : []))
-    ),
     catalog,
-    epoch: new Map(Object.entries(epoch)),
+    eci: new Map(Object.entries(eci)),
     releasedSince: estimateCutoff(snap.lastRunAt ?? snap.snapshotDate),
   };
 }

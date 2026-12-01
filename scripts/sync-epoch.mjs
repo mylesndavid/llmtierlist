@@ -1,6 +1,8 @@
-// Store Epoch AI benchmark scores per model in D1, so model pages read one
-// small row instead of downloading and unzipping Epoch's 2.3 MB archive on a
-// Worker request (the unzip and parse alone took 30-60 ms of CPU locally).
+// Store Epoch AI benchmark scores per model in D1, so pages read small rows
+// instead of downloading and unzipping Epoch's 2.3 MB archive on a Worker
+// request (the unzip and parse alone took 30-60 ms of CPU locally). Each row's
+// scores include the Epoch Capabilities Index (value and interval), which is
+// the value ranking's quality measure; the rest are shown on model pages.
 // Runs daily from GitHub Actions.
 //
 // Uses the same parser and model matcher as the site (src/lib/epoch.ts and
@@ -89,7 +91,7 @@ const snap = await epochSnapshotFromZip(await zipRes.arrayBuffer(), buildMatchIn
 const rows = epochRows(snap);
 console.log(`Parsed and matched ${rows.length} models in ${Math.round(performance.now() - t0)} ms.`);
 for (const [name, c] of Object.entries(snap.coverage)) {
-  if (c.unmatched.length) console.log(`  ${name}: ${c.unmatched.length} unmatched`);
+  console.log(`  ${name}: ${c.matchedModels} of ${c.models} matched${c.unmatched.length ? `, ${c.unmatched.length} unmatched` : ""}`);
 }
 
 if (DRY_RUN) {

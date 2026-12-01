@@ -1,9 +1,13 @@
 import { bucketByScore } from "./tiers";
 import type { Tier } from "./types";
+import { fitEci, predictEci, type EciFit, type EciScore } from "./eci";
 
 /**
  * Value tier list scoring. Pure functions only (no I/O), shared by the server
  * loader and the client controls that recompute tiers when weights change.
+ *
+ * Quality is the Epoch Capabilities Index (see eci.ts); cost and time per task
+ * come from OpenRouter's GPQA Diamond and τ²-bench airline runs.
  */
 
 export const BENCHMARKS = [
@@ -109,9 +113,14 @@ export interface BenchModel {
   vendorSlug: string;
   metrics: Partial<Record<BenchmarkKey, BenchMetric>>;
   /**
-   * Set when OpenRouter has not benchmarked the model and its numbers are
-   * estimated (see estimates.ts): GPQA from Epoch AI, mapped onto OpenRouter's
-   * scale, and cost per task from list prices. Absent for OpenRouter results.
+   * Epoch AI's Capabilities Index for this exact OpenRouter id, when Epoch
+   * has scored it. Null or absent: none (an estimate may be fitted instead).
+   */
+  eci?: EciScore | null;
+  /**
+   * Set when OpenRouter has not benchmarked the model (see estimates.ts): it
+   * has no GPQA, τ² or time per task, and its cost per task is estimated from
+   * list prices. Such a model is ranked only with an Epoch ECI.
    */
   estimate?: ModelEstimate;
 }
@@ -124,13 +133,6 @@ export type CostBasis =
   | { kind: "median" };
 
 export interface ModelEstimate {
-  source: "epoch";
-  /** Epoch AI's own GPQA Diamond score, 0–1, before the mapping onto OpenRouter's scale */
-  epochGpqa: number;
-  /** Epoch's model version string, e.g. "gpt-6.2-sol_max" */
-  epochVersion: string | null;
-  /** date Epoch ran it, YYYY-MM-DD */
-  epochDate: string | null;
   /** estimated USD per task; null when the catalog has no price, so it cannot be compared on cost */
   cost: number | null;
   /** null when cost is null */
@@ -265,13 +267,7 @@ export function median(values: number[]): number | null {
 export interface Weights {
   costWeight: number;
   timeWeight: number;
-  benchmarkWeights: Record<BenchmarkKey, number>;
 }
-
-export const DEFAULT_BENCHMARK_WEIGHTS: Record<BenchmarkKey, number> = {
-  gpqa_diamond: 1,
-  tau_bench_verified_airline: 1,
-};
 
 export const PRESETS = [
   { key: "balanced", label: "Balanced", costWeight: 6, timeWeight: 2 },
@@ -289,18 +285,17 @@ export function presetByKey(key: string | null | undefined) {
 
 export function presetWeights(key: PresetKey): Weights {
   const p = presetByKey(key)!;
-  return {
-    costWeight: p.costWeight,
-    timeWeight: p.timeWeight,
-    benchmarkWeights: { ...DEFAULT_BENCHMARK_WEIGHTS },
-  };
+  return { costWeight: p.costWeight, timeWeight: p.timeWeight };
 }
 
 export interface ScoredModel<M extends BenchModel = BenchModel> {
   model: M;
-  /** percentile rank per benchmark, 0–100; only the benchmarks the model has results on */
-  percentiles: Partial<Record<BenchmarkKey, number>>;
-  quality: number; // Q, 0–100
+  /** Epoch Capabilities Index used for Q: Epoch's own, or estimated (eciEstimated) */
+  eci: number;
+  /** ECI estimated from OpenRouter's GPQA and τ² because Epoch has not scored the model */
+  eciEstimated: boolean;
+  /** Q, 0–100: percentile rank of `eci` among the ranked models */
+  quality: number;
   cost: number | null; // geometric mean USD per task
   timeS: number | null; // geometric mean seconds per task
   tokens: number | null; // geometric mean output tokens per task
@@ -311,10 +306,13 @@ export interface ScoredModel<M extends BenchModel = BenchModel> {
   frontier: boolean;
   /** best model that beats this one on quality and cost, if any */
   dominatedBy: M | null;
-  /** accuracy after shrinkage toward the benchmark mean; what percentiles rank */
+  /** accuracy after shrinkage toward the benchmark mean; what an estimated ECI is fitted from */
   adjusted: Partial<Record<BenchmarkKey, number>>;
-  /** numbers are estimates (model.estimate is set), not OpenRouter results */
-  estimated: boolean;
+  /**
+   * OpenRouter has not benchmarked the model (model.estimate is set): cost per
+   * task is estimated from list prices and there is no time per task
+   */
+  costEstimated: boolean;
   /** benchmarks whose result is thin (display only) */
   thin: BenchmarkKey[];
   tier: Tier;
@@ -326,57 +324,22 @@ export interface ScoreResult<M extends BenchModel = BenchModel> {
   medianCost: number | null;
   medianTimeS: number | null;
   tiers: Map<Tier, ScoredModel<M>[]>;
+  /** the GPQA + τ² → ECI fit behind estimated ECIs; null when there were too few models to fit */
+  eciFit: EciFit | null;
 }
 
 export function isEligible(m: BenchModel): boolean {
   return BENCHMARK_KEYS.every((k) => m.metrics[k] != null);
 }
 
-/** OpenRouter results on every benchmark, or an estimate with at least one benchmark. */
-export function isScorable(m: BenchModel): boolean {
-  if (m.estimate) return BENCHMARK_KEYS.some((k) => m.metrics[k] != null);
-  return isEligible(m);
-}
-
-/** Q as the weighted mean of per-benchmark percentiles; equal weights if all are zero. */
-export function qualityOf(
-  percentiles: Record<BenchmarkKey, number>,
-  weights: Record<BenchmarkKey, number>
-): number {
-  let total = 0;
-  for (const k of BENCHMARK_KEYS) total += Math.max(0, weights[k] ?? 0);
-  let sum = 0;
-  for (const k of BENCHMARK_KEYS) {
-    const w = total > 0 ? Math.max(0, weights[k] ?? 0) / total : 1 / BENCHMARK_KEYS.length;
-    sum += w * percentiles[k];
-  }
-  return sum;
-}
-
 /**
- * Q over the benchmarks a model has results on: the user's weights (equal when
- * all are zero, as in qualityOf) renormalized over the available benchmarks.
- * Null when every available benchmark has weight zero, so the weighting says
- * nothing about the model. With every benchmark present this is qualityOf.
+ * May be ranked: OpenRouter results on every benchmark (quality from Epoch's
+ * ECI or, failing that, an ECI estimated from those results), or a model
+ * OpenRouter has not benchmarked that Epoch has an ECI for.
  */
-export function qualityOfAvailable(
-  percentiles: Partial<Record<BenchmarkKey, number>>,
-  weights: Record<BenchmarkKey, number>
-): number | null {
-  const present = BENCHMARK_KEYS.filter((k) => percentiles[k] != null);
-  if (present.length === BENCHMARK_KEYS.length) {
-    return qualityOf(percentiles as Record<BenchmarkKey, number>, weights);
-  }
-  let total = 0;
-  for (const k of BENCHMARK_KEYS) total += Math.max(0, weights[k] ?? 0);
-  const eff = (k: BenchmarkKey) => (total > 0 ? Math.max(0, weights[k] ?? 0) : 1);
-  let w = 0;
-  let sum = 0;
-  for (const k of present) {
-    w += eff(k);
-    sum += eff(k) * percentiles[k]!;
-  }
-  return w > 0 ? sum / w : null;
+export function isScorable(m: BenchModel): boolean {
+  if (m.estimate) return m.eci != null && Number.isFinite(m.eci.value);
+  return isEligible(m);
 }
 
 /** Score = Q − costWeight·log2(C / median C) − timeWeight·log2(T / median T). A missing term counts as 0. */
@@ -434,69 +397,76 @@ export function findDominators<T>(
 }
 
 /**
- * Score every eligible model and bucket them into tiers. Estimated models
- * (model.estimate) are ranked alongside OpenRouter's: each benchmark's
- * percentiles cover every model with a result on it, while the shrinkage mean
- * and the median cost and time come from OpenRouter's results alone, so
- * estimates do not move the yardsticks. An estimated model's Q uses only the
- * benchmarks it has (see qualityOfAvailable); one whose available benchmarks
- * all have weight zero is left out of that weighting.
+ * Score every eligible model and bucket them into tiers.
+ *
+ * Quality: each model's Epoch Capabilities Index, or, for an OpenRouter-
+ * benchmarked model Epoch has not scored, an ECI estimated by least squares
+ * from its shrunk GPQA and τ² accuracies (fitted over the models that have
+ * all three; see eci.ts). Q is the percentile rank of that ECI among the
+ * ranked models. A model with no ECI and no estimate (too few models to fit)
+ * is left out.
+ *
+ * Cost and time: geometric means over OpenRouter's two benchmark runs; for a
+ * model OpenRouter has not benchmarked (model.estimate), cost is estimated
+ * from list prices and time is unknown. The shrinkage means and the median
+ * cost and time come from OpenRouter's results alone, so estimates do not
+ * move the yardsticks.
  */
 export function scoreModels<M extends BenchModel>(models: M[], weights: Weights): ScoreResult<M> {
   const eligible = models.filter(isScorable);
 
-  // Shrink each accuracy toward its benchmark's task-weighted mean, then rank.
+  // Shrink each accuracy toward its benchmark's task-weighted mean.
   const adjustedByBench = new Map<BenchmarkKey, Array<number | undefined>>();
-  const percentilesByBench = new Map<BenchmarkKey, Array<number | undefined>>();
   for (const k of BENCHMARK_KEYS) {
     const idx = eligible.flatMap((m, i) => (m.metrics[k] ? [i] : []));
     const ms = idx.map((i) => eligible[i].metrics[k]!);
     const measured = idx.filter((i) => !eligible[i].estimate).map((i) => eligible[i].metrics[k]!);
     const mean = benchmarkMean(measured.length > 0 ? measured : ms);
-    const adjusted = ms.map((m) => shrinkAccuracy(m.accuracy, m.tasks, mean));
-    const ranks = percentileRanks(adjusted);
     const adj: Array<number | undefined> = new Array(eligible.length).fill(undefined);
-    const pct: Array<number | undefined> = new Array(eligible.length).fill(undefined);
-    idx.forEach((i, j) => {
-      adj[i] = adjusted[j];
-      pct[i] = ranks[j];
-    });
+    idx.forEach((i, j) => (adj[i] = shrinkAccuracy(ms[j].accuracy, ms[j].tasks, mean)));
     adjustedByBench.set(k, adj);
-    percentilesByBench.set(k, pct);
   }
-
-  const pick = (byBench: Map<BenchmarkKey, Array<number | undefined>>, i: number) => {
+  const adjustedOf = (i: number) => {
     const out: Partial<Record<BenchmarkKey, number>> = {};
     for (const k of BENCHMARK_KEYS) {
-      const v = byBench.get(k)![i];
+      const v = adjustedByBench.get(k)![i];
       if (v != null) out[k] = v;
     }
     return out;
   };
 
-  const base = eligible.flatMap((model, i) => {
-    const percentiles = pick(percentilesByBench, i);
-    const adjusted = pick(adjustedByBench, i);
-    const quality = qualityOfAvailable(percentiles, weights.benchmarkWeights);
-    if (quality == null) return [];
-    if (model.estimate) {
-      return [
-        { model, adjusted, percentiles, quality, cost: model.estimate.cost, timeS: null, tokens: null },
-      ];
+  const withAdjusted = eligible.map((model, i) => ({ model, adjusted: adjustedOf(i) }));
+  const eciFit = fitEci(
+    withAdjusted.flatMap(({ model, adjusted }) =>
+      model.eci && !model.estimate && adjusted.gpqa_diamond != null && adjusted.tau_bench_verified_airline != null
+        ? [{ gpqa: adjusted.gpqa_diamond, tau: adjusted.tau_bench_verified_airline, eci: model.eci.value }]
+        : []
+    )
+  );
+
+  const withEci = withAdjusted.flatMap(({ model, adjusted }) => {
+    if (model.eci) return [{ model, adjusted, eci: model.eci.value, eciEstimated: false }];
+    const g = adjusted.gpqa_diamond;
+    const t = adjusted.tau_bench_verified_airline;
+    if (!eciFit || g == null || t == null) return [];
+    return [{ model, adjusted, eci: predictEci(eciFit, g, t), eciEstimated: true }];
+  });
+  const qualities = percentileRanks(withEci.map((b) => b.eci));
+
+  const base = withEci.map((b, i) => {
+    const quality = qualities[i];
+    if (b.model.estimate) {
+      return { ...b, quality, cost: b.model.estimate.cost, timeS: null, tokens: null };
     }
-    const ms = BENCHMARK_KEYS.map((k) => model.metrics[k]!);
+    const ms = BENCHMARK_KEYS.map((k) => b.model.metrics[k]!);
     const durations = ms.map((m) => (m.durationMs == null ? null : m.durationMs / 1000));
-    return [
-      {
-        model,
-        adjusted,
-        percentiles,
-        quality,
-        cost: geometricMean(ms.map((m) => m.cost)),
-        timeS: geometricMean(durations),
-        tokens: geometricMean(ms.map((m) => m.outputTokens)),
-      },
-    ];
+    return {
+      ...b,
+      quality,
+      cost: geometricMean(ms.map((m) => m.cost)),
+      timeS: geometricMean(durations),
+      tokens: geometricMean(ms.map((m) => m.outputTokens)),
+    };
   });
 
   const measuredBase = base.filter((b) => !b.model.estimate);
@@ -506,7 +476,7 @@ export function scoreModels<M extends BenchModel>(models: M[], weights: Weights)
 
   const dominators = findDominators(base, (b) => b.quality, (b) => b.cost);
 
-  const scored = base.map((b, i) => ({
+  const scored: ScoredModel<M>[] = base.map((b, i) => ({
     ...b,
     score: valueScore(
       b.quality,
@@ -522,7 +492,7 @@ export function scoreModels<M extends BenchModel>(models: M[], weights: Weights)
     frontier: b.cost != null && dominators[i] == null,
     dominatedBy: dominators[i]?.model ?? null,
     thin: BENCHMARK_KEYS.filter((k) => b.model.metrics[k] != null && isThin(b.model.metrics[k]!)),
-    estimated: b.model.estimate != null,
+    costEstimated: b.model.estimate != null,
     tier: "F" as Tier,
     rank: 0,
   }));
@@ -535,7 +505,7 @@ export function scoreModels<M extends BenchModel>(models: M[], weights: Weights)
   );
   ranked.forEach((r, i) => (r.rank = i + 1));
 
-  return { models: ranked, medianCost, medianTimeS, tiers };
+  return { models: ranked, medianCost, medianTimeS, tiers, eciFit };
 }
 
 /** Benchmark model joined with the site catalog, as sent to the client. */

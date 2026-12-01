@@ -2,6 +2,7 @@ import Link from "next/link";
 import VendorLogo from "@/components/VendorLogo";
 import { TierBadge, fmtReleaseDay } from "@/components/ReleaseRow";
 import { loadNewReleases } from "@/lib/newReleasesLoad";
+import { releaseEstimateNote } from "@/lib/newReleases";
 import type { ValueData } from "@/lib/valueLoad";
 
 /**
@@ -45,8 +46,8 @@ export default async function NewThisWeek({ limit = 8, value }: { limit?: number
                   <>
                     <TierBadge tier={e.value.tier} />
                     <span className="font-mono">Value {e.value.score.toFixed(1)}</span>
-                    {e.value.estimated && (
-                      <span title="Estimated from Epoch AI's GPQA Diamond and list prices; OpenRouter has not benchmarked it yet">
+                    {releaseEstimateNote(e.value) && (
+                      <span className="cursor-help" title={releaseEstimateNote(e.value)!}>
                         est.
                       </span>
                     )}

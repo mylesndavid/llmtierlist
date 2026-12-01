@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  releaseEstimateNote,
   dedupeListings,
   filterReleases,
   groupByWeek,
@@ -162,5 +163,15 @@ describe("filters", () => {
       { slug: "b", name: "B", count: 1 },
     ]);
     expect(modalityOptions(all)).toEqual(["text", "image", "audio"]);
+  });
+});
+
+describe("releaseEstimateNote", () => {
+  it("says which value inputs are estimated, if any", () => {
+    const v = { tier: "A", quality: 80, score: 75 };
+    expect(releaseEstimateNote(v)).toBeNull();
+    expect(releaseEstimateNote({ ...v, costEstimated: true })).toContain("Cost per task estimated from list prices");
+    expect(releaseEstimateNote({ ...v, eciEstimated: true })).toContain("Quality estimated from OpenRouter's GPQA and τ²");
+    expect(releaseEstimateNote({ ...v, eciEstimated: true, costEstimated: true })).toMatch(/Quality.*\. Cost/);
   });
 });

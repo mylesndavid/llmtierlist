@@ -19,7 +19,13 @@ export async function loadNewReleases(days = 30, now = new Date(), value?: Value
   const values = new Map<string, ReleaseValue>();
   if (v.ok) {
     for (const r of v.result.models) {
-      values.set(r.model.id, { tier: r.tier, quality: r.quality, score: r.score, estimated: r.estimated });
+      values.set(r.model.id, {
+        tier: r.tier,
+        quality: r.quality,
+        score: r.score,
+        costEstimated: r.costEstimated,
+        eciEstimated: r.eciEstimated,
+      });
     }
   }
   return {

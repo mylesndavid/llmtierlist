@@ -36,6 +36,7 @@ function model(
       gpqa_diamond: metric(acc, cost, timeMs),
       tau_bench_verified_airline: metric(acc, cost, timeMs),
     },
+    eci: { value: 100 + 80 * acc, ciLow: null, ciHigh: null, version: null, date: null },
     ...over,
   };
 }

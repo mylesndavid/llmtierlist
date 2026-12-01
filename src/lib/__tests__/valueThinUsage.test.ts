@@ -36,8 +36,8 @@ function row(over: Partial<BenchRow>): BenchRow {
   };
 }
 
-/** Model with equal cost/time and the same accuracy and sample on both benchmarks. */
-function model(id: string, accuracy: number, tasks: number): BenchModel {
+/** Model with equal cost/time and the same accuracy and sample on both benchmarks; optionally Epoch's ECI. */
+function model(id: string, accuracy: number, tasks: number, eci: number | null = null): BenchModel {
   const m = { accuracy, cost: 0.01, durationMs: 1000, outputTokens: 1000, pinned: false, runs: 3, tasks };
   return {
     id,
@@ -45,8 +45,12 @@ function model(id: string, accuracy: number, tasks: number): BenchModel {
     vendor: "lab",
     vendorSlug: "lab",
     metrics: { gpqa_diamond: { ...m }, tau_bench_verified_airline: { ...m } },
+    eci: eci == null ? null : { value: eci, ciLow: null, ciHigh: null, version: null, date: null },
   };
 }
+
+/** Twelve models with Epoch's ECI rising with accuracy, so others get a fitted estimate. */
+const reference = Array.from({ length: 12 }, (_, i) => model(`ref${i}`, 0.5 + 0.04 * i, 2000, 120 + 50 * (0.5 + 0.04 * i)));
 
 describe("sample sizes", () => {
   it("sums runs and tasks over the rows actually used", () => {
@@ -91,7 +95,7 @@ describe("shrinkage", () => {
     expect(shrinkAccuracy(0.6, 300, 0.675)).toBeCloseTo(0.61875);
     expect(SHRINK_TASKS).toBe(100);
 
-    const res = scoreModels([model("A", 0.9, 100), model("B", 0.6, 300)], presetWeights("raw"));
+    const res = scoreModels([model("A", 0.9, 100, 150), model("B", 0.6, 300, 140)], presetWeights("raw"));
     const a = res.models.find((m) => m.model.id === "A")!;
     expect(a.adjusted.gpqa_diamond).toBeCloseTo(0.7875);
     expect(a.adjusted.tau_bench_verified_airline).toBeCloseTo(0.7875);
@@ -100,14 +104,15 @@ describe("shrinkage", () => {
     expect(a.model.metrics.gpqa_diamond!.accuracy).toBe(0.9);
   });
 
-  it("ranks a perfect score on 50 tasks below a slightly lower score on 2,000", () => {
+  it("estimates a lower ECI for a perfect score on 50 tasks than for a slightly lower score on 2,000", () => {
+    // Every model has an ECI here, so all are ranked and the shrinkage can be checked by hand.
     const res = scoreModels(
       [
-        model("lucky", 1.0, 50),
-        model("solid", 0.97, 2000),
-        model("m1", 0.7, 2000),
-        model("m2", 0.65, 2000),
-        model("m3", 0.6, 2000),
+        model("lucky", 1.0, 50, 150),
+        model("solid", 0.97, 2000, 150),
+        model("m1", 0.7, 2000, 140),
+        model("m2", 0.65, 2000, 135),
+        model("m3", 0.6, 2000, 130),
       ],
       presetWeights("raw")
     );
@@ -116,17 +121,26 @@ describe("shrinkage", () => {
     // lucky: (1.0·50 + 73.168) / 150 ≈ 0.82112; solid: (0.97·2000 + 73.168) / 2100 ≈ 0.95865
     expect(by.lucky.adjusted.gpqa_diamond).toBeCloseTo(0.82112, 4);
     expect(by.solid.adjusted.gpqa_diamond).toBeCloseTo(0.95865, 4);
-    expect(by.solid.rank).toBe(1);
-    expect(by.lucky.rank).toBe(2);
-    expect(by.solid.quality).toBeGreaterThan(by.lucky.quality);
+
+    // Without Epoch's ECI, the estimate is fitted from those shrunk accuracies.
+    const est = scoreModels(
+      [...reference, model("lucky", 1.0, 50), model("solid", 0.97, 2000)],
+      presetWeights("raw")
+    );
+    const r = Object.fromEntries(est.models.map((m) => [m.model.id, m]));
+    expect(r.lucky.eciEstimated && r.solid.eciEstimated).toBe(true);
+    expect(r.solid.eci).toBeGreaterThan(r.lucky.eci);
+    expect(r.solid.quality).toBeGreaterThan(r.lucky.quality);
+    expect(r.solid.rank).toBeLessThan(r.lucky.rank);
   });
 
   it("does not reorder models with equal task counts", () => {
     const res = scoreModels(
-      [model("x", 0.9, 500), model("y", 0.8, 500), model("z", 0.7, 500)],
+      [...reference, model("x", 0.9, 500), model("y", 0.8, 500), model("z", 0.7, 500)],
       presetWeights("raw")
     );
-    expect(res.models.map((m) => m.model.id)).toEqual(["x", "y", "z"]);
+    const order = res.models.map((m) => m.model.id).filter((id) => ["x", "y", "z"].includes(id));
+    expect(order).toEqual(["x", "y", "z"]);
   });
 });
 
@@ -153,7 +167,7 @@ describe("thin flag", () => {
   });
 
   it("flags thin results on scored models without changing tiers", () => {
-    const res = scoreModels([model("big", 0.8, 2000), model("small", 0.8, 50)], presetWeights("raw"));
+    const res = scoreModels([model("big", 0.8, 2000, 150), model("small", 0.8, 50, 150)], presetWeights("raw"));
     expect(res.models.find((m) => m.model.id === "small")!.thin).toEqual([
       "gpqa_diamond",
       "tau_bench_verified_airline",

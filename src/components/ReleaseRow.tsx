@@ -3,7 +3,7 @@ import VendorLogo from "@/components/VendorLogo";
 import ModalityIcon from "@/components/ModalityIcons";
 import { DEFAULT_TIERS } from "@/lib/types";
 import { formatContextWindow, formatPrice } from "@/lib/tiers";
-import type { ReleaseEntry } from "@/lib/newReleases";
+import { releaseEstimateNote, type ReleaseEntry } from "@/lib/newReleases";
 
 const TIER_COLOR = new Map(DEFAULT_TIERS.map((t) => [t.key, t.color]));
 
@@ -29,6 +29,7 @@ export function TierBadge({ tier, className = "" }: { tier: string; className?: 
 
 function ValueCell({ e }: { e: ReleaseEntry }) {
   if (!e.value) return <span className="text-xs text-muted">Not benchmarked yet</span>;
+  const note = releaseEstimateNote(e.value);
   return (
     <span className="flex items-center gap-2 text-xs">
       <TierBadge tier={e.value.tier} />
@@ -38,11 +39,8 @@ function ValueCell({ e }: { e: ReleaseEntry }) {
       <span className="font-mono">
         <span className="text-muted">Value</span> {e.value.score.toFixed(1)}
       </span>
-      {e.value.estimated && (
-        <span
-          className="text-muted"
-          title="Estimated from Epoch AI's GPQA Diamond and list prices; OpenRouter has not benchmarked it yet"
-        >
+      {note && (
+        <span className="cursor-help text-muted" title={note}>
           est.
         </span>
       )}
