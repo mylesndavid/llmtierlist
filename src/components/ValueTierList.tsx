@@ -26,6 +26,7 @@ import {
   type ValueModel,
 } from "@/lib/value";
 import { ECI_URL, eciFitDroppedNote, eciFitFormula } from "@/lib/eci";
+import { CLAMP_MARGIN_POINTS, MIN_PROVISIONAL_ROWS, MIN_PROVISIONAL_ROW_MODELS, PROVISIONAL_DAYS } from "@/lib/provisionalText";
 import { ARENA_DATASET_URL } from "@/lib/arena";
 import type { Model } from "@/lib/types";
 
@@ -163,7 +164,9 @@ export default function ValueTierList({
   const costEstimatedCount = result.models.filter((r) => r.costEstimated).length;
   const measuredCount = result.models.length - costEstimatedCount;
   const estimatedEciCount = result.models.filter((r) => r.eciEstimated).length;
-  const realEciCount = result.models.length - estimatedEciCount;
+  const provisionalCount = result.models.filter((r) => r.eciProvisional).length;
+  const realEciCount = result.models.length - estimatedEciCount - provisionalCount;
+  const usageNewCount = result.models.filter((r) => r.model.usageExcludedNew).length;
   const arenaRated = result.models.filter((r) => r.arena != null).length;
   const arenaEstimated = result.models.filter((r) => r.arenaEstimated).length;
   const tauMeasured = result.models.filter((r) => r.model.metrics.tau_bench_verified_airline != null).length;
@@ -256,8 +259,10 @@ export default function ValueTierList({
         <p className="text-xs text-muted">
           Each point is a model. The line joins the frontier: models no other model beats on
           quality for less money. Faded points are beaten on both.
-          {costEstimatedCount > 0 &&
+          {costEstimatedCount > provisionalCount &&
             " Hollow dashed points are newer models OpenRouter has not benchmarked yet; their cost per task is estimated from list prices."}
+          {provisionalCount > 0 &&
+            " Hollow amber points are provisional: brand-new models whose quality rests on their lab's own benchmark table (cost from list prices)."}
         </p>
       </section>
 
@@ -321,8 +326,10 @@ export default function ValueTierList({
                 in real work), so it is weighted most. Variants such as :free and :batch count toward
                 their model. Models outside OpenRouter&apos;s published top list ({result.models.length -
                 inUsageList} of them) get the lowest usage rank; that is real information, so it is
-                never estimated. It favours established models: a model released this week has not
-                had time to build usage, and a cheap model gets more calls per dollar.
+                never estimated. A model released less than {USAGE_DAYS} days before the usage data
+                has not had time to build usage, so until it has a full week its usage is not counted
+                (shown as new; {usageNewCount} now) and its Q is the weighted mean of its other inputs.
+                Usage still favours established models, and a cheap model gets more calls per dollar.
               </li>
             )}
             <li>
@@ -382,7 +389,24 @@ export default function ValueTierList({
               {fit.n} models that have all three: <span className="font-mono">{eciFitFormula(fit)}</span>{" "}
               (accuracies as fractions), R² {fit.r2.toFixed(2)}, typical miss ±{fit.rmse.toFixed(1)} ECI
               points.{eciFitDroppedNote(fit) && ` ${eciFitDroppedNote(fit)}.`} Models with neither an ECI
-              nor both OpenRouter results are not ranked.
+              nor both OpenRouter results are not ranked, except provisional ones (below).
+            </p>
+          )}
+          {provisionalCount > 0 && (
+            <p>
+              Provisional scores ({provisionalCount} {provisionalCount === 1 ? "model" : "models"},
+              marked provisional): a model released in the last {PROVISIONAL_DAYS} days that neither
+              Epoch nor OpenRouter has scored would otherwise not appear at all. Labs publish a
+              benchmark table on the model&apos;s Hugging Face card comparing it with models Epoch has
+              scored, so each row of that table (rows the lab marks internal are skipped) is fitted
+              by least squares from score to ECI over the compared models (at least{" "}
+              {MIN_PROVISIONAL_ROW_MODELS}), and the new model&apos;s provisional ECI is the median of
+              the rows&apos; predictions, kept within {CLAMP_MARGIN_POINTS} points of the compared
+              models&apos; range. At least {MIN_PROVISIONAL_ROWS} usable rows are needed. A few
+              models without such a table get a hand-entered value from the lab&apos;s own results.
+              These are the lab&apos;s numbers, not independent ones; cost comes from list prices (no
+              below-median bonus) and τ² is estimated as above. The provisional score is replaced as
+              soon as Epoch publishes an ECI or OpenRouter benchmarks the model.
             </p>
           )}
           <p>
@@ -397,11 +421,15 @@ export default function ValueTierList({
           {costEstimatedCount > 0 && (
             <p>
               OpenRouter has not benchmarked {costEstimatedCount} newer{" "}
-              {costEstimatedCount === 1 ? "model" : "models"} that Epoch has scored (hollow, dashed
-              points; cost shown with ~). Their cost per task is the same lab&apos;s most recent
+              {costEstimatedCount === 1 ? "model" : "models"}
+              {provisionalCount > 0
+                ? ` (${costEstimatedCount - provisionalCount} scored by Epoch, hollow dashed points; ${provisionalCount} provisional, hollow amber points)`
+                : " that Epoch has scored (hollow, dashed points)"}
+              ; their cost is shown with ~. Their cost per task is the same lab&apos;s most recent
               benchmarked model&apos;s cost, scaled by the difference in list price (or
               OpenRouter&apos;s median tokens per task at the model&apos;s prices when the lab has
-              none); time per task is unknown. They do not move the medians. An estimated cost can
+              none, or when that model&apos;s measured cost implies far more tokens per task than
+              usual, which means its price has changed since the run); time per task is unknown. They do not move the medians. An estimated cost can
               only cost points: a model whose estimate is below the median gets no bonus for it,
               because list prices say nothing about how many tokens the model really spends on a
               task, and an estimate that flatters a model should not lift it over measured ones.

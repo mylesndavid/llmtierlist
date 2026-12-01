@@ -95,7 +95,8 @@ export function catalogFromOpenRouter(models: ORModel[]): ModelWithStats[] {
       id: m.id,
       slug: slugify(m.id),
       name,
-      vendor: prefix ?? vendorSlug,
+      // the sync's fallback for a vendor it has no display name for: "amazon" -> "Amazon"
+      vendor: prefix ?? vendorSlug.split("-").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" "),
       vendor_slug: vendorSlug,
       description: m.description ?? "",
       license: m.hugging_face_id ? "open-weights" : "proprietary",

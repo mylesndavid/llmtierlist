@@ -18,6 +18,11 @@ const pct = (v: number | null) => (v == null ? null : round2(v));
  * `quality.impute_fits`). Models OpenRouter has not benchmarked carry
  * `cost_estimated: true`: cost per task estimated from list prices (never
  * credited for being below the median), no GPQA, τ² or time.
+ * `eci_provisional` marks a new model neither Epoch nor OpenRouter has scored
+ * whose ECI is fitted from its lab's own benchmark table (or entered by hand);
+ * `eci_source` is that table's URL and `provisional` lists the rows and
+ * compared models used. `usage_excluded_new` marks a model released less than
+ * a week before the usage data: usage is left out of its `q`.
  */
 export async function GET() {
   const data = await loadValueData();
@@ -48,6 +53,8 @@ export async function GET() {
         ],
         with_eci: data.quality.withEci,
         estimated_eci: data.quality.estimatedEci,
+        provisional_eci: data.quality.provisionalEci,
+        usage_excluded_new: data.quality.usageExcludedNew,
         eci_fit: data.quality.fit,
         with_arena: data.quality.withArena,
         with_tau: data.quality.withTau,
@@ -67,6 +74,30 @@ export async function GET() {
         ...toSnapshotRow(r, data.snapshotDate),
         eci: Math.round(r.eci * 100) / 100,
         eci_estimated: r.eciEstimated,
+        eci_provisional: r.eciProvisional,
+        eci_source: r.model.eci?.provisional?.source ?? null,
+        ...(r.model.eci?.provisional
+          ? {
+              provisional: {
+                method: r.model.eci.provisional.method,
+                page: r.model.eci.provisional.page ?? null,
+                note: r.model.eci.provisional.note ?? null,
+                date: r.model.eci.provisional.date,
+                raw: r.model.eci.provisional.raw ?? null,
+                clamped: r.model.eci.provisional.clamped ?? false,
+                compared: r.model.eci.provisional.compared,
+                rows: r.model.eci.provisional.rows.map((x) => ({
+                  benchmark: x.benchmark,
+                  section: x.section,
+                  target: x.target,
+                  predicted: round2(x.predicted),
+                  slope: Math.round(x.slope * 1e4) / 1e4,
+                  r2: Math.round(x.r2 * 1e4) / 1e4,
+                  models: x.models,
+                })),
+              },
+            }
+          : {}),
         eci_ci_low: r.model.eci?.ciLow ?? null,
         eci_ci_high: r.model.eci?.ciHigh ?? null,
         arena: r.arena == null ? null : round2(r.arena),
@@ -78,6 +109,7 @@ export async function GET() {
           tau: pct(r.percentiles.tau),
           arena: pct(r.percentiles.arena),
         },
+        usage_excluded_new: r.model.usageExcludedNew ?? false,
         cost_estimated: r.costEstimated,
         ...(r.model.estimate ? { cost_basis: r.model.estimate.costBasis } : {}),
       })),
