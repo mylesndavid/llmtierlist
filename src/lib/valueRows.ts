@@ -8,11 +8,21 @@ import {
   type UsageStat,
   type ValueModel,
 } from "./value";
+import type { EciScore } from "./eci";
 
 /**
  * Pure helpers shared by every page that shows value numbers, so a model's
  * tier, Q and value score are computed one way everywhere. No I/O here.
  */
+
+/**
+ * Attach Epoch's ECI to OpenRouter-benchmarked models by exact id. Variant
+ * ids (":batch", "-pro", "~" aliases) never inherit a base model's score:
+ * they get one only when the matcher stored a row under that very id.
+ */
+export function withEci<M extends BenchModel>(models: M[], byId: Record<string, EciScore>): M[] {
+  return models.map((m) => ({ ...m, eci: Object.hasOwn(byId, m.id) ? byId[m.id] : null }));
+}
 
 /** The catalog fields the value join needs. */
 export interface CatalogRef {

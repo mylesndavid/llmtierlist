@@ -1,4 +1,5 @@
 import { matchModel, type MatchIndex } from "./modelMatch";
+import { ECI_URL, type EciScore } from "./eci";
 
 /**
  * Epoch AI Benchmarking Hub (https://epoch.ai/benchmarks). Epoch's data is
@@ -325,7 +326,7 @@ export function buildEpochSnapshot(input: EpochFiles, index: MatchIndex): EpochS
         ciLow: numOrNull(r.eci_ci_low),
         ciHigh: numOrNull(r.eci_ci_high),
         date: day(r.date),
-        url: `${EPOCH_HUB_URL}/eci`,
+        url: ECI_URL,
         logUrl: null,
         version: r.Model,
       };
@@ -398,16 +399,19 @@ export function parseEpochScores(json: unknown): EpochScore[] {
   }
 }
 
-/** Epoch's id for GPQA Diamond, as stored in epoch_scores. */
-export const EPOCH_GPQA = "GPQA diamond";
+const finiteOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
-/** A model's stored Epoch GPQA Diamond result, if any. */
-export function epochGpqaOf(
-  scores: EpochScore[]
-): { score: number; version: string | null; date: string | null } | null {
-  const s = scores.find((x) => x.benchmark === EPOCH_GPQA && x.kind === "fraction");
-  if (!s || !Number.isFinite(s.score) || s.score < 0 || s.score > 1) return null;
-  return { score: s.score, version: s.version ?? null, date: s.date ?? null };
+/** A model's stored Epoch Capabilities Index, if any. */
+export function eciOf(scores: EpochScore[]): EciScore | null {
+  const s = scores.find((x) => x.benchmark === ECI_NAME && x.kind === "index");
+  if (!s || !Number.isFinite(s.score)) return null;
+  return {
+    value: s.score,
+    ciLow: finiteOrNull(s.ciLow),
+    ciHigh: finiteOrNull(s.ciHigh),
+    version: s.version ?? null,
+    date: s.date ?? null,
+  };
 }
 
 /** Files the loader needs out of the archive. */

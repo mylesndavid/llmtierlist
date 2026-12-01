@@ -120,7 +120,7 @@ export default function ValueScatter({
   if (points.length === 0) return null;
 
   const activeRow = points.find((r) => r.model.id === active) ?? null;
-  const anyEstimated = points.some((r) => r.estimated);
+  const anyEstimated = points.some((r) => r.costEstimated);
   // draw dominated first so frontier points sit on top
   const ordered = [...points].sort((a, b) => Number(a.frontier) - Number(b.frontier));
 
@@ -161,7 +161,7 @@ export default function ValueScatter({
                 strokeDasharray="2 1.5"
               />
             </svg>
-            Estimated (not yet benchmarked by OpenRouter)
+            Not yet benchmarked by OpenRouter (cost estimated)
           </span>
         )}
         <span className="ml-auto hidden sm:inline">Hover for details, click to open the model</span>
@@ -276,7 +276,7 @@ export default function ValueScatter({
                 data-point
                 tabIndex={0}
                 role={r.model.slug ? "link" : "button"}
-                aria-label={`${r.model.name}: quality ${r.quality.toFixed(1)}, ${r.estimated ? "about " : ""}${formatCost(r.cost)} per task${r.frontier ? ", frontier" : ""}${r.estimated ? ", estimated" : ""}`}
+                aria-label={`${r.model.name}: quality ${r.quality.toFixed(1)}, ${r.costEstimated ? "about " : ""}${formatCost(r.cost)} per task${r.frontier ? ", frontier" : ""}${r.costEstimated ? ", cost estimated" : ""}`}
                 onMouseEnter={() => setActive(r.model.id)}
                 onFocus={() => setActive(r.model.id)}
                 onBlur={() => setActive((a) => (a === r.model.id ? null : a))}
@@ -295,7 +295,7 @@ export default function ValueScatter({
               >
                 {/* larger invisible hit target */}
                 <circle cx={cx} cy={cy} r="11" fill="transparent" />
-                {r.estimated ? (
+                {r.costEstimated ? (
                   // Estimated: hollow, dashed outline
                   <circle
                     data-estimated
@@ -342,28 +342,30 @@ export default function ValueScatter({
               <dd className="text-right font-mono text-foreground">{activeRow.quality.toFixed(1)}</dd>
               <dt>Value score</dt>
               <dd className="text-right font-mono text-foreground">{activeRow.score.toFixed(1)}</dd>
+              <dt>ECI</dt>
+              <dd className="text-right font-mono text-foreground">
+                {activeRow.eci.toFixed(1)}
+                {activeRow.eciEstimated && " est."}
+              </dd>
               <dt>GPQA</dt>
               <dd className="text-right font-mono text-foreground">
                 {activeRow.model.metrics.gpqa_diamond
                   ? formatPct(activeRow.model.metrics.gpqa_diamond.accuracy)
                   : "—"}
-                {activeRow.estimated
-                  ? " est."
-                  : activeRow.model.metrics.gpqa_diamond && isThin(activeRow.model.metrics.gpqa_diamond) && " †"}
+                {activeRow.model.metrics.gpqa_diamond && isThin(activeRow.model.metrics.gpqa_diamond) && " †"}
               </dd>
               <dt>τ²-bench</dt>
               <dd className="text-right font-mono text-foreground">
                 {activeRow.model.metrics.tau_bench_verified_airline
                   ? formatPct(activeRow.model.metrics.tau_bench_verified_airline.accuracy)
                   : "—"}
-                {!activeRow.estimated &&
-                  activeRow.model.metrics.tau_bench_verified_airline &&
+                {activeRow.model.metrics.tau_bench_verified_airline &&
                   isThin(activeRow.model.metrics.tau_bench_verified_airline) &&
                   " †"}
               </dd>
               <dt>Cost/task</dt>
               <dd className="text-right font-mono text-foreground">
-                {activeRow.estimated && activeRow.cost != null ? "~" : ""}
+                {activeRow.costEstimated && activeRow.cost != null ? "~" : ""}
                 {formatCost(activeRow.cost)}
               </dd>
               <dt>Time/task</dt>
@@ -379,18 +381,23 @@ export default function ValueScatter({
                 </>
               )}
             </dl>
-            {!activeRow.estimated &&
-              activeRow.thin.map((k) => (
-                <p key={k} className="mt-1 text-muted">
-                  † Thin {k === "gpqa_diamond" ? "GPQA" : "τ²"} sample: {sampleLabel(activeRow.model.metrics[k]!)}.
-                  Ranked as {formatPct(activeRow.adjusted[k] ?? activeRow.model.metrics[k]!.accuracy)}.
-                </p>
-              ))}
+            {activeRow.thin.map((k) => (
+              <p key={k} className="mt-1 text-muted">
+                † Thin {k === "gpqa_diamond" ? "GPQA" : "τ²"} sample: {sampleLabel(activeRow.model.metrics[k]!)}.
+                {activeRow.eciEstimated &&
+                  ` Counted as ${formatPct(activeRow.adjusted[k] ?? activeRow.model.metrics[k]!.accuracy)} in the ECI estimate.`}
+              </p>
+            ))}
+            {activeRow.eciEstimated && (
+              <p className="mt-1 text-muted">
+                Epoch AI has not scored this model, so its ECI is estimated from OpenRouter&apos;s GPQA
+                and τ².
+              </p>
+            )}
             {activeRow.model.estimate && (
               <p className="mt-1 text-muted">
-                Estimated: not yet benchmarked by OpenRouter. GPQA is Epoch AI&apos;s{" "}
-                {formatPct(activeRow.model.estimate.epochGpqa)}, adjusted to OpenRouter&apos;s scale; no τ²
-                result, so Q uses GPQA only. {estimateCostTitle(activeRow.model.estimate)}.
+                Not yet benchmarked by OpenRouter: no GPQA, τ² or time per task.{" "}
+                {estimateCostTitle(activeRow.model.estimate)}.
               </p>
             )}
             <p className="mt-1 text-muted">

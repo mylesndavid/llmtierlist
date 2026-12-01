@@ -7,7 +7,6 @@ import ValueScatter from "./ValueScatter";
 import ValueTable from "./ValueTable";
 import {
   BENCHMARKS,
-  DEFAULT_BENCHMARK_WEIGHTS,
   DEFAULT_PRESET,
   PRESETS,
   SHRINK_TASKS,
@@ -17,12 +16,11 @@ import {
   presetByKey,
   type ScoredModel,
   scoreModels,
-  type BenchmarkKey,
   type PresetKey,
   type ValueModel,
 } from "@/lib/value";
+import { ECI_URL, eciFitDroppedNote, eciFitFormula } from "@/lib/eci";
 import type { Model } from "@/lib/types";
-import type { Calibration } from "@/lib/estimates";
 
 /** TierBoard/ModelChip want a catalog Model; fill what the chip shows and null the rest. */
 function toChipModel(v: ValueModel): Model {
@@ -90,28 +88,22 @@ export default function ValueTierList({
   initialPreset,
   showUsage,
   showOpenWeights = false,
-  calibration = null,
 }: {
   models: ValueModel[];
   initialPreset: PresetKey;
   showUsage: boolean;
   /** license data was available, so the open-weights filter can work */
   showOpenWeights?: boolean;
-  /** the Epoch → OpenRouter GPQA fit behind any estimated models */
-  calibration?: Calibration | null;
 }) {
   const start = presetByKey(initialPreset) ?? presetByKey(DEFAULT_PRESET)!;
   const [preset, setPreset] = useState<PresetKey | null>(start.key);
   const [costWeight, setCostWeight] = useState<number>(start.costWeight);
   const [timeWeight, setTimeWeight] = useState<number>(start.timeWeight);
-  const [benchWeights, setBenchWeights] = useState<Record<BenchmarkKey, number>>({
-    ...DEFAULT_BENCHMARK_WEIGHTS,
-  });
   const [view, setView] = useState<"table" | "tiers">("table");
 
   const result = useMemo(
-    () => scoreModels(models, { costWeight, timeWeight, benchmarkWeights: benchWeights }),
-    [models, costWeight, timeWeight, benchWeights]
+    () => scoreModels(models, { costWeight, timeWeight }),
+    [models, costWeight, timeWeight]
   );
 
   const placements = useMemo(() => {
@@ -137,7 +129,6 @@ export default function ValueTierList({
     setPreset(key);
     setCostWeight(p.costWeight);
     setTimeWeight(p.timeWeight);
-    setBenchWeights({ ...DEFAULT_BENCHMARK_WEIGHTS });
     syncUrl(key);
   }
 
@@ -151,13 +142,11 @@ export default function ValueTierList({
     };
   }
 
-  const estimatedCount = models.filter((m) => m.estimate).length;
-  const rankedEstimated = result.models.filter((r) => r.estimated).length;
-  const measuredCount = result.models.length - rankedEstimated;
-
-  const benchTotal = BENCHMARKS.reduce((s, b) => s + benchWeights[b.key], 0);
-  const benchShare = (k: BenchmarkKey) =>
-    Math.round((benchTotal > 0 ? benchWeights[k] / benchTotal : 1 / BENCHMARKS.length) * 100);
+  const fit = result.eciFit;
+  const costEstimatedCount = result.models.filter((r) => r.costEstimated).length;
+  const measuredCount = result.models.length - costEstimatedCount;
+  const estimatedEciCount = result.models.filter((r) => r.eciEstimated).length;
+  const realEciCount = result.models.length - estimatedEciCount;
 
   const segBtn = (on: boolean) =>
     `rounded-sm px-3 py-1.5 text-sm ${
@@ -191,19 +180,9 @@ export default function ValueTierList({
           <summary className="cursor-pointer select-none px-3 py-2 text-sm text-muted hover:text-foreground">
             Customize weights
           </summary>
-          <div className="grid gap-4 border-t border-edge p-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-4 border-t border-edge p-3 sm:grid-cols-2">
             <Slider label="Cost weight" value={costWeight} max={15} step={1} onChange={custom(setCostWeight)} />
             <Slider label="Time weight" value={timeWeight} max={15} step={1} onChange={custom(setTimeWeight)} />
-            {BENCHMARKS.map((b) => (
-              <Slider
-                key={b.key}
-                label={`${b.label} weight`}
-                value={benchWeights[b.key]}
-                max={3}
-                step={0.5}
-                onChange={custom((v: number) => setBenchWeights((w) => ({ ...w, [b.key]: v })))}
-              />
-            ))}
           </div>
         </details>
       </section>
@@ -221,8 +200,8 @@ export default function ValueTierList({
         <p className="text-xs text-muted">
           Each point is a model. The line joins the frontier: models no other model beats on
           quality for less money. Faded points are beaten on both.
-          {estimatedCount > 0 &&
-            " Hollow dashed points are newer models OpenRouter has not benchmarked yet, estimated from Epoch AI and list prices."}
+          {costEstimatedCount > 0 &&
+            " Hollow dashed points are newer models OpenRouter has not benchmarked yet; their cost per task is estimated from list prices."}
         </p>
       </section>
 
@@ -257,6 +236,7 @@ export default function ValueTierList({
             showUsage={showUsage}
             medianTimeS={result.medianTimeS}
             showOpenWeights={showOpenWeights}
+            eciFit={fit}
           />
         </div>
         {view === "tiers" && (
@@ -272,51 +252,44 @@ export default function ValueTierList({
         </summary>
         <div className="space-y-2 border-t border-edge p-3">
           <p>
-            Models with OpenRouter results on both {BENCHMARKS.map((b) => b.label).join(" and ")} are
-            included ({measuredCount} models). Results come from OpenRouter&apos;s default
-            routing where available; otherwise from an average of the providers it tested, weighted
-            by number of questions (marked with *).
+            Quality (Q) comes from the{" "}
+            <a href={ECI_URL} className="underline hover:text-foreground">
+              Epoch Capabilities Index
+            </a>{" "}
+            (ECI), Epoch AI&apos;s single capability score combining dozens of benchmarks, including
+            reasoning, maths, coding and agentic tasks. Q is the model&apos;s percentile rank by ECI
+            among the {result.models.length} ranked models, 0 to 100: the best gets 100, the worst 0.
           </p>
-          {estimatedCount > 0 && (
+          {estimatedEciCount > 0 && fit && (
             <p>
-              OpenRouter has not benchmarked {estimatedCount} newer{" "}
-              {estimatedCount === 1 ? "model" : "models"} yet, so{" "}
-              {estimatedCount === 1 ? "it is" : "they are"} estimated (hollow, dashed points; marked
-              est. and ~ in the table). GPQA Diamond comes from{" "}
-              <a href="https://epoch.ai/benchmarks/gpqa-diamond" className="underline hover:text-foreground">
-                Epoch AI&apos;s own runs
-              </a>{" "}
-              at maximum reasoning effort
-              {calibration && (
-                <>
-                  , mapped onto OpenRouter&apos;s scale with a straight-line fit over the{" "}
-                  {calibration.n} models both have scored (OpenRouter ≈{" "}
-                  {calibration.kind === "linear"
-                    ? `${calibration.intercept.toFixed(3)} + ${calibration.slope.toFixed(3)} × Epoch`
-                    : `Epoch ${calibration.intercept >= 0 ? "+" : "−"} ${Math.abs(calibration.intercept).toFixed(3)}`}
-                  , typical miss ±{(calibration.rmse * 100).toFixed(1)} points)
-                </>
-              )}
-              . There is no independent τ²-bench airline result, so their Q is the GPQA percentile
-              alone (ranked against every model), and with GPQA weighted 0 they drop out. Cost per
-              task is the same lab&apos;s most recent benchmarked model&apos;s cost, scaled by the
-              difference in list price (or OpenRouter&apos;s median tokens per task at the
-              model&apos;s prices when the lab has none); time per task is unknown. Estimates do not
-              move the medians or the benchmark averages.
-              {rankedEstimated < estimatedCount &&
-                ` ${estimatedCount - rankedEstimated} ${estimatedCount - rankedEstimated === 1 ? "is" : "are"} left out with the current weights.`}
+              Epoch has scored {realEciCount} of them. For the other {estimatedEciCount}, the ECI is
+              estimated (marked est.) from OpenRouter&apos;s{" "}
+              {BENCHMARKS.map((b) => b.label).join(" and ")} results with a least-squares fit over the{" "}
+              {fit.n} models that have all three: <span className="font-mono">{eciFitFormula(fit)}</span>{" "}
+              (accuracies as fractions), R² {fit.r2.toFixed(2)}, typical miss ±{fit.rmse.toFixed(1)} ECI
+              points.{eciFitDroppedNote(fit) && ` ${eciFitDroppedNote(fit)}.`} Models with neither an ECI
+              nor both OpenRouter results are not ranked.
             </p>
           )}
           <p>
-            Quality (Q) is each model&apos;s percentile rank on each benchmark, using the
-            adjusted accuracy described below, 0 to 100, averaged
-            with weights {BENCHMARKS.map((b) => `${b.short} ${benchShare(b.key)}%`).join(", ")}.
+            Cost and time per task come from OpenRouter&apos;s own runs of{" "}
+            {BENCHMARKS.map((b) => b.label).join(" and ")}: the geometric means across the two of
+            the average cost and generation time per task. Results
+            come from OpenRouter&apos;s default routing where available; otherwise from an average of
+            the providers it tested, weighted by number of questions (marked with *). The median
+            OpenRouter-benchmarked model ({measuredCount} models) costs {formatCost(result.medianCost)}{" "}
+            and takes {formatSeconds(result.medianTimeS)} per task.
           </p>
-          <p>
-            Cost and time are the geometric means across the two benchmarks of the average cost and
-            generation time per task. The median {estimatedCount > 0 ? "OpenRouter-benchmarked " : ""}model costs {formatCost(result.medianCost)} and
-            takes {formatSeconds(result.medianTimeS)} per task.
-          </p>
+          {costEstimatedCount > 0 && (
+            <p>
+              OpenRouter has not benchmarked {costEstimatedCount} newer{" "}
+              {costEstimatedCount === 1 ? "model" : "models"} that Epoch has scored (hollow, dashed
+              points; cost shown with ~). Their cost per task is the same lab&apos;s most recent
+              benchmarked model&apos;s cost, scaled by the difference in list price (or
+              OpenRouter&apos;s median tokens per task at the model&apos;s prices when the lab has
+              none); time per task is unknown. They do not move the medians.
+            </p>
+          )}
           <p className="font-mono text-foreground">
             score = Q − {costWeight} × log2(cost ÷ median cost) − {timeWeight} × log2(time ÷ median
             time)
@@ -331,8 +304,9 @@ export default function ValueTierList({
             to 95%, F the rest. Models with equal scores share a tier.
           </p>
           <p>
-            Scores from few tasks are pulled toward the benchmark average before ranking, so a lucky small sample can&apos;t top the list. Each accuracy is blended
-            with the benchmark&apos;s average as if that average had been measured on{" "}
+            Before an ECI is estimated, OpenRouter accuracies from few tasks are pulled toward the
+            benchmark average, so a lucky small sample can&apos;t inflate it. Each accuracy is
+            blended with the benchmark&apos;s average as if that average had been measured on{" "}
             {SHRINK_TASKS} more tasks, so a result from 50 tasks moves two thirds of the way to the
             average and one from 2,000 tasks barely moves. Results whose 95% interval is wider than
             ±5 points are marked with †; the mark is information only.

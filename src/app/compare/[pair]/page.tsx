@@ -121,16 +121,6 @@ function Modalities({ m }: { m: ModelWithStats }) {
 function Accuracy({ r, k, cls }: { r: Scored | null; k: BenchmarkKey; cls: string }) {
   const m = r?.model.metrics[k];
   if (!m) return <Dash />;
-  if (r?.model.estimate) {
-    return (
-      <>
-        <span className={`font-mono ${cls}`}>
-          {formatPct(m.accuracy)} <span className="text-muted">est.</span>
-        </span>
-        <span className="block text-[11px] font-normal text-muted">Epoch AI, adjusted to OpenRouter&apos;s scale</span>
-      </>
-    );
-  }
   return (
     <>
       <span className={`font-mono ${cls}`}>
@@ -138,6 +128,26 @@ function Accuracy({ r, k, cls }: { r: Scored | null; k: BenchmarkKey; cls: strin
         {isThin(m) && <span title="Thin sample"> †</span>}
       </span>
       <span className="block text-[11px] font-normal text-muted">{sampleLabel(m)}</span>
+    </>
+  );
+}
+
+function Eci({ r, cls }: { r: Scored | null; cls: string }) {
+  if (!r) return <Dash />;
+  const e = r.model.eci;
+  return (
+    <>
+      <span className={`font-mono ${cls}`}>
+        {r.eci.toFixed(1)}
+        {r.eciEstimated && <span className="text-muted"> est.</span>}
+      </span>
+      <span className="block text-[11px] font-normal text-muted">
+        {r.eciEstimated
+          ? "Estimated from OpenRouter GPQA and τ²"
+          : e?.ciLow != null && e.ciHigh != null
+            ? `Epoch AI · 90% CI ${e.ciLow.toFixed(1)}–${e.ciHigh.toFixed(1)}`
+            : "Epoch AI"}
+      </span>
     </>
   );
 }
@@ -246,6 +256,7 @@ export default async function ComparePairPage({ params }: { params: Promise<{ pa
   const anyThin = [va, vb].some((r) => r && r.thin.length > 0);
   const [scoreA, scoreB] = pick(va?.score, vb?.score);
   const [qA, qB] = pick(va?.quality, vb?.quality);
+  const [eA, eB] = pick(va?.eci, vb?.eci);
   const [gA, gB] = pick(va?.model.metrics.gpqa_diamond?.accuracy, vb?.model.metrics.gpqa_diamond?.accuracy);
   const [tA, tB] = pick(
     va?.model.metrics.tau_bench_verified_airline?.accuracy,
@@ -265,8 +276,8 @@ export default async function ComparePairPage({ params }: { params: Promise<{ pa
           <p className="mt-1 max-w-2xl text-sm">{verdict}</p>
         ) : (
           <p className="mt-1 text-sm text-muted">
-            {notBenched.join(" and ")} {notBenched.length === 1 ? "is" : "are"} not benchmarked yet, so
-            there is no value comparison.
+            {notBenched.join(" and ")} {notBenched.length === 1 ? "has" : "have"} no Epoch Capabilities
+            Index or OpenRouter benchmark results yet, so there is no value comparison.
           </p>
         )}
       </div>
@@ -297,6 +308,7 @@ export default async function ComparePairPage({ params }: { params: Promise<{ pa
               <Link href="/" className="underline hover:text-foreground">
                 value tier list
               </Link>
+              . Q is the percentile rank by Epoch Capabilities Index; GPQA and τ² are for information.
             </>
           }
         />
@@ -315,6 +327,7 @@ export default async function ComparePairPage({ params }: { params: Promise<{ pa
           a={va ? <span className={`font-mono ${qA}`}>{va.quality.toFixed(1)}</span> : <Dash />}
           b={vb ? <span className={`font-mono ${qB}`}>{vb.quality.toFixed(1)}</span> : <Dash />}
         />
+        <Row label="ECI" a={<Eci r={va} cls={eA} />} b={<Eci r={vb} cls={eB} />} />
         <Row label="GPQA" a={<Accuracy r={va} k="gpqa_diamond" cls={gA} />} b={<Accuracy r={vb} k="gpqa_diamond" cls={gB} />} />
         <Row
           label="τ²-bench"
@@ -323,8 +336,8 @@ export default async function ComparePairPage({ params }: { params: Promise<{ pa
         />
         <Row
           label="Cost / task"
-          a={va ? <span className={`font-mono ${cA}`}>{va.estimated && va.cost != null ? "~" : ""}{formatCost(va.cost)}</span> : <Dash />}
-          b={vb ? <span className={`font-mono ${cB}`}>{vb.estimated && vb.cost != null ? "~" : ""}{formatCost(vb.cost)}</span> : <Dash />}
+          a={va ? <span className={`font-mono ${cA}`}>{va.costEstimated && va.cost != null ? "~" : ""}{formatCost(va.cost)}</span> : <Dash />}
+          b={vb ? <span className={`font-mono ${cB}`}>{vb.costEstimated && vb.cost != null ? "~" : ""}{formatCost(vb.cost)}</span> : <Dash />}
         />
         <Row
           label="Time / task"
@@ -394,7 +407,7 @@ export default async function ComparePairPage({ params }: { params: Promise<{ pa
       {anyThin && (
         <p className="text-xs text-muted">
           † Thin sample: the 95% interval is wider than ±5 points. Such results are pulled toward the
-          benchmark average before ranking.
+          benchmark average before an ECI is estimated from them.
         </p>
       )}
 
@@ -417,7 +430,8 @@ export default async function ComparePairPage({ params }: { params: Promise<{ pa
         </Link>
         {value.ok && (
           <span className="sm:ml-auto">
-            Benchmarks: OpenRouter, CC BY 4.0, snapshot {value.snapshotDate}
+            Quality: Epoch AI&apos;s Capabilities Index, CC BY 4.0 · cost, time and benchmarks:
+            OpenRouter, CC BY 4.0, snapshot {value.snapshotDate}
           </span>
         )}
       </div>

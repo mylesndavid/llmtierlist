@@ -8,12 +8,13 @@ import { withTableSignals } from "@/lib/valueSignals";
 import { loadArena } from "@/lib/arenaData";
 import ValueTierList from "@/components/ValueTierList";
 import ValueCredits from "@/components/ValueCredits";
+import { ECI_URL } from "@/lib/eci";
 import AccountBanners from "@/components/AccountBanners";
 import NewThisWeek from "@/components/NewThisWeek";
 
-const TITLE = "Which LLM is worth it? Benchmark accuracy against cost per task";
+const TITLE = "Which LLM is worth it? Capability against cost per task";
 const DESCRIPTION =
-  "LLMs ranked by benchmark accuracy against what each task costs and how long it takes, from OpenRouter's GPQA Diamond and τ²-bench airline runs.";
+  "LLMs ranked by capability (Epoch AI's Capabilities Index) against what each task costs and how long it takes, from OpenRouter's benchmark runs.";
 
 export const metadata: Metadata = {
   title: { absolute: `${TITLE} · LLM Tier List` },
@@ -36,7 +37,7 @@ export default async function Home({
   // the response so a later view has the column.
   if (table && !table.arenaCached) after(() => loadArena());
   const models = table?.models ?? [];
-  const estimated = value.ok ? value.estimates.count : 0;
+  const costEstimated = value.ok ? value.estimates.count : 0;
   const lastRun = value.ok && value.lastRunAt ? new Date(value.lastRunAt) : null;
 
   return (
@@ -47,12 +48,19 @@ export default async function Home({
           Which model is worth it?
         </h1>
         <p className="mt-1 max-w-2xl text-muted">
-          Benchmark accuracy against what each task costs and how long it takes.
+          Capability against what each task costs and how long it takes.
         </p>
         <p className="mt-2 text-xs text-muted">
           {bench.ok ? (
             <>
-              Data updated <time dateTime={bench.snapshotDate}>{bench.snapshotDate}</time> · from{" "}
+              Data updated <time dateTime={bench.snapshotDate}>{bench.snapshotDate}</time> · quality from{" "}
+              <a href={ECI_URL} className="underline hover:text-foreground">
+                Epoch AI&apos;s Capabilities Index
+              </a>
+              {value.ok && value.quality.estimatedEci > 0 && (
+                <> ({value.quality.estimatedEci} estimated from OpenRouter GPQA and τ²)</>
+              )}
+              , cost and time from{" "}
               <a href="https://openrouter.ai" className="underline hover:text-foreground">
                 OpenRouter
               </a>{" "}
@@ -65,13 +73,11 @@ export default async function Home({
                   </time>
                 </>
               )}
-              {estimated > 0 && (
+              {costEstimated > 0 && (
                 <>
                   {lastRun ? "; " : " · "}
-                  {estimated} newer {estimated === 1 ? "model" : "models"} estimated from{" "}
-                  <a href="https://epoch.ai/benchmarks" className="underline hover:text-foreground">
-                    Epoch AI
-                  </a>
+                  {costEstimated} newer {costEstimated === 1 ? "model's" : "models'"} cost estimated from
+                  list prices
                 </>
               )}
             </>
@@ -87,13 +93,15 @@ export default async function Home({
           initialPreset={initialPreset}
           showUsage={value.showUsage}
           showOpenWeights={value.showOpenWeights}
-          calibration={value.estimates.calibration}
         />
       ) : (
         <div role="status" className="rounded-sm border border-edge bg-surface p-6 text-sm">
           <p className="font-semibold">Benchmark data unavailable</p>
           <p className="mt-1 text-muted">
-            The OpenRouter benchmark dataset could not be loaded right now. Try again later. In the
+            {bench.ok
+              ? "Epoch AI's Capabilities Index could not be loaded right now."
+              : "The OpenRouter benchmark dataset could not be loaded right now."}{" "}
+            Try again later. In the
             meantime, see the{" "}
             <Link href="/community" className="underline hover:text-foreground">
               community leaderboard
@@ -111,7 +119,7 @@ export default async function Home({
         <NewThisWeek value={value} />
       </Suspense>
 
-      <ValueCredits bench={bench} usage={usageLoad} epoch={estimated > 0} />
+      <ValueCredits bench={bench} usage={usageLoad} eci={value.ok} />
     </div>
   );
 }

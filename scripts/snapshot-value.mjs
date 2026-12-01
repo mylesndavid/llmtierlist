@@ -1,6 +1,7 @@
-// Store today's Balanced-preset value numbers for every benchmarked model, so
+// Store today's Balanced-preset value numbers for every ranked model, so
 // model pages can chart how a value score moves. Reads the site's own
-// /api/value.json (the same loaders the pages use) and upserts into the D1
+// /api/value.json (the same loaders and scoring the pages use, so `q` is the
+// percentile rank of the Epoch Capabilities Index) and upserts into the D1
 // value_snapshots table. Runs daily from GitHub Actions.
 //
 // Usage: node scripts/snapshot-value.mjs

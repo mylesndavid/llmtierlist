@@ -8,7 +8,6 @@ import {
   median,
   percentileRanks,
   presetWeights,
-  qualityOf,
   scoreModels,
   valueScore,
   type BenchModel,
@@ -32,7 +31,12 @@ function row(over: Partial<BenchRow>): BenchRow {
   };
 }
 
-function model(id: string, gpqa: [number, number, number], tau: [number, number, number]): BenchModel {
+function model(
+  id: string,
+  gpqa: [number, number, number],
+  tau: [number, number, number],
+  eci: number | null = null
+): BenchModel {
   const m = ([accuracy, cost, durationMs]: [number, number, number]) => ({
     accuracy,
     cost,
@@ -48,6 +52,7 @@ function model(id: string, gpqa: [number, number, number], tau: [number, number,
     vendor: "lab",
     vendorSlug: "lab",
     metrics: { gpqa_diamond: m(gpqa), tau_bench_verified_airline: m(tau) },
+    eci: eci == null ? null : { value: eci, ciLow: eci - 3, ciHigh: eci + 3, version: id, date: "2026-11-01" },
   };
 }
 
@@ -104,17 +109,6 @@ describe("valueScore", () => {
 
   it("is just Q with zero weights", () => {
     expect(valueScore(42, 1, 100, 0.01, 1, 0, 0)).toBe(42);
-  });
-});
-
-describe("qualityOf", () => {
-  it("weights benchmark percentiles", () => {
-    const p = { gpqa_diamond: 100, tau_bench_verified_airline: 40 };
-    expect(qualityOf(p, { gpqa_diamond: 1, tau_bench_verified_airline: 1 })).toBe(70);
-    expect(qualityOf(p, { gpqa_diamond: 3, tau_bench_verified_airline: 1 })).toBe(85);
-    expect(qualityOf(p, { gpqa_diamond: 0, tau_bench_verified_airline: 1 })).toBe(40);
-    // all zero falls back to equal weights
-    expect(qualityOf(p, { gpqa_diamond: 0, tau_bench_verified_airline: 0 })).toBe(70);
   });
 });
 
@@ -231,45 +225,76 @@ describe("bucketByScore", () => {
   });
 });
 
-function gpqaOnly(id: string): BenchModel {
-  const m = model(id, [0.95, 1, 1000], [0.95, 1, 1000]);
+function gpqaOnly(id: string, eci: number | null = null): BenchModel {
+  const m = model(id, [0.95, 1, 1000], [0.95, 1, 1000], eci);
   delete m.metrics.tau_bench_verified_airline;
   return m;
 }
 
 describe("scoreModels", () => {
-  // gpqa percentiles: A 100, B 50, C 0; tau²: A 50, B 0, C 100 -> Q: A 75, B 25, C 50
+  // ECI: A 160, B 140, C 150 -> Q (percentile of ECI): A 100, B 0, C 50
   // cost geomeans: A 0.04, B 0.01, C 0.02 (median 0.02); time: A 10s, B 5s, C 20s (median 10s)
   const models = [
-    model("A", [0.9, 0.04, 10000], [0.8, 0.04, 10000]),
-    model("B", [0.7, 0.01, 5000], [0.6, 0.01, 5000]),
-    model("C", [0.5, 0.01, 20000], [0.9, 0.04, 20000]),
-    gpqaOnly("D"),
+    model("A", [0.9, 0.04, 10000], [0.8, 0.04, 10000], 160),
+    model("B", [0.7, 0.01, 5000], [0.6, 0.01, 5000], 140),
+    model("C", [0.5, 0.01, 20000], [0.9, 0.04, 20000], 150),
+    gpqaOnly("D", 170),
   ];
 
   it("scores a hand-computed case with the Balanced preset", () => {
     const res = scoreModels(models, presetWeights("balanced"));
     const by = Object.fromEntries(res.models.map((m) => [m.model.id, m]));
-    expect(Object.keys(by).sort()).toEqual(["A", "B", "C"]); // D lacks tau² and is not eligible
-    expect(by.A.quality).toBeCloseTo(75);
-    expect(by.B.quality).toBeCloseTo(25);
+    // D has an ECI but only one OpenRouter benchmark: partial results are not ranked
+    expect(Object.keys(by).sort()).toEqual(["A", "B", "C"]);
+    expect(by.A.quality).toBeCloseTo(100);
+    expect(by.B.quality).toBeCloseTo(0);
     expect(by.C.quality).toBeCloseTo(50);
+    expect(by.A.eci).toBe(160);
+    expect(res.models.every((m) => !m.eciEstimated && !m.costEstimated)).toBe(true);
     expect(res.medianCost).toBeCloseTo(0.02);
     expect(res.medianTimeS).toBeCloseTo(10);
-    // A: 75 − 6·log2(2) − 2·log2(1) = 69
-    // B: 25 − 6·log2(0.5) − 2·log2(0.5) = 33
+    // A: 100 − 6·log2(2) − 2·log2(1) = 94
+    // B: 0 − 6·log2(0.5) − 2·log2(0.5) = 8
     // C: 50 − 6·log2(1) − 2·log2(2) = 48
-    expect(by.A.score).toBeCloseTo(69);
-    expect(by.B.score).toBeCloseTo(33);
+    expect(by.A.score).toBeCloseTo(94);
+    expect(by.B.score).toBeCloseTo(8);
     expect(by.C.score).toBeCloseTo(48);
     expect(res.models.map((m) => m.model.id)).toEqual(["A", "C", "B"]);
     expect(res.models.map((m) => m.rank)).toEqual([1, 2, 3]);
     expect(res.models.every((m) => m.frontier)).toBe(true);
   });
 
+  it("takes Q from the ECI alone: GPQA and τ² do not move it", () => {
+    // C has the best τ² and the worst GPQA, but its ECI sits in the middle
+    const res = scoreModels(models, presetWeights("raw"));
+    expect(res.models.map((m) => [m.model.id, m.quality])).toEqual([
+      ["A", 100],
+      ["C", 50],
+      ["B", 0],
+    ]);
+    const swapped = scoreModels(
+      [model("A", [0.1, 0.04, 10000], [0.1, 0.04, 10000], 160), ...models.slice(1, 3)],
+      presetWeights("raw")
+    );
+    expect(swapped.models.find((m) => m.model.id === "A")!.quality).toBe(100);
+  });
+
+  it("keeps the value formula: score = Q − cost·log2(C/median) − time·log2(T/median)", () => {
+    for (const preset of ["balanced", "background", "interactive", "raw"] as const) {
+      const w = presetWeights(preset);
+      const res = scoreModels(models, w);
+      for (const r of res.models) {
+        expect(r.score).toBeCloseTo(
+          valueScore(r.quality, r.cost, r.timeS, res.medianCost, res.medianTimeS, w.costWeight, w.timeWeight),
+          10
+        );
+      }
+    }
+  });
+
   it("marks a dominated model and its dominator", () => {
     const res = scoreModels(
-      [...models.slice(0, 3), model("E", [0.6, 0.05, 1000], [0.55, 0.05, 1000])],
+      [...models.slice(0, 3), model("E", [0.6, 0.05, 1000], [0.55, 0.05, 1000], 155)],
       presetWeights("raw")
     );
     const e = res.models.find((m) => m.model.id === "E")!;
@@ -280,7 +305,7 @@ describe("scoreModels", () => {
   });
 
   it("flags missing cost and leaves that term out", () => {
-    const noCost = model("N", [0.8, 0.01, 10000], [0.7, 0.01, 10000]);
+    const noCost = model("N", [0.8, 0.01, 10000], [0.7, 0.01, 10000], 158);
     noCost.metrics.gpqa_diamond!.cost = null;
     const res = scoreModels([...models.slice(0, 3), noCost], presetWeights("background"));
     const n = res.models.find((m) => m.model.id === "N")!;
@@ -288,5 +313,11 @@ describe("scoreModels", () => {
     expect(n.frontier).toBe(false);
     expect(n.dominatedBy).toBeNull();
     expect(n.score).toBeCloseTo(n.quality);
+  });
+
+  it("leaves out OpenRouter models without an ECI when there are too few to fit an estimate", () => {
+    const res = scoreModels([...models.slice(0, 3), model("X", [0.9, 0.01, 1000], [0.9, 0.01, 1000])], presetWeights("raw"));
+    expect(res.eciFit).toBeNull();
+    expect(res.models.map((m) => m.model.id)).not.toContain("X");
   });
 });

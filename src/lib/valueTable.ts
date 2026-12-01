@@ -14,6 +14,7 @@ export type SortKey =
   | "name"
   | "score"
   | "quality"
+  | "eci"
   | "gpqa"
   | "tau"
   | "cost"
@@ -122,6 +123,7 @@ export const SORT_VALUE: Record<SortKey, (r: ValueRow) => number | string | null
   name: (r) => r.model.name.toLowerCase(),
   score: (r) => r.score,
   quality: (r) => r.quality,
+  eci: (r) => r.eci,
   gpqa: (r) => acc(r, "gpqa_diamond"),
   tau: (r) => acc(r, "tau_bench_verified_airline"),
   cost: (r) => r.cost,

@@ -49,6 +49,16 @@ export const MATCH_ALIASES: Record<string, string | null> = {
   "mistral-small-3.1-2503": "mistralai/mistral-small-3.1-24b-instruct",
   "mistral-small-3.2-2506": "mistralai/mistral-small-3.2-24b-instruct",
   "gemini 3.1 pro": "google/gemini-3.1-pro-preview",
+  // Epoch Capabilities Index names: "Qwen 3.x" with a space where OpenRouter
+  // writes "qwen3.x", and Reflection's model without its size suffix.
+  "qwen 3.8 27b": "qwen/qwen3.8-27b",
+  "qwen 3.6 35b-a3b": "qwen/qwen3.6-35b-a3b",
+  "qwen 3.6 flash": "qwen/qwen3.6-flash",
+  "qwen 3.6 plus": "qwen/qwen3.6-plus",
+  "beam 1.0": "reflection/beam-1.0-501b-a23b",
+  // Older open models Epoch names by family, as with "llama 3.3 70b" above.
+  "llama 3.1-8b": "meta-llama/llama-3.1-8b-instruct",
+  "qwen2.5-72b": "qwen/qwen-2.5-72b-instruct",
 };
 
 /** Provider prefixes that differ between sources and OpenRouter. */
