@@ -152,7 +152,11 @@ describe("scoreModels with ECI estimated from OpenRouter results", () => {
     return orModel(`lab${i}/m`, g, t, 0.01 * (i + 1), 1000, 60 + 80 * g + 40 * t);
   });
   const noEci = [orModel("x/strong", 0.9, 0.8, 0.02), orModel("x/weak", 0.35, 0.25, 0.002)];
-  const res = scoreModels([...train, ...noEci], presetWeights("balanced"));
+  // ECI-only quality, so Q is the ECI percentile and the estimate's place is visible
+  const res = scoreModels([...train, ...noEci], {
+    ...presetWeights("balanced"),
+    quality: { usage: 0, eci: 1, tau: 0, arena: 0 },
+  });
   const by = new Map(res.models.map((r) => [r.model.id, r]));
 
   it("fits ECI on the shrunk accuracies of the models that have all three", () => {

@@ -6,8 +6,10 @@ import { fitEci, predictEci, type EciFit, type EciScore } from "./eci";
  * Value tier list scoring. Pure functions only (no I/O), shared by the server
  * loader and the client controls that recompute tiers when weights change.
  *
- * Quality is the Epoch Capabilities Index (see eci.ts); cost and time per task
- * come from OpenRouter's GPQA Diamond and τ²-bench airline runs.
+ * Quality (Q) is a weighted mean of percentile ranks of four inputs: 7-day
+ * OpenRouter usage, the Epoch Capabilities Index (see eci.ts), OpenRouter's
+ * τ²-bench airline accuracy and the LMArena text rating. Cost and time per
+ * task come from OpenRouter's GPQA Diamond and τ²-bench airline runs.
  */
 
 export const BENCHMARKS = [
@@ -117,6 +119,16 @@ export interface BenchModel {
    * has scored it. Null or absent: none (an estimate may be fitted instead).
    */
   eci?: EciScore | null;
+  /**
+   * LMArena text rating (best over the model's arena entries, see arena.ts).
+   * Null: not rated. Undefined: Arena data not wired in or unavailable.
+   */
+  arena?: number | null;
+  /**
+   * 7-day OpenRouter usage. Null: outside the published top list (counts as
+   * the lowest usage), or usage is unavailable (when no model has any).
+   */
+  usage?: UsageStat | null;
   /**
    * Set when OpenRouter has not benchmarked the model (see estimates.ts): it
    * has no GPQA, τ² or time per task, and its cost per task is estimated from
@@ -264,15 +276,55 @@ export function median(values: number[]): number | null {
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
 
+/** The inputs Q is built from, in slider order. */
+export const QUALITY_INPUTS = [
+  {
+    key: "usage",
+    label: "Usage",
+    title: "Tokens on OpenRouter over the last 7 days: what developers actually pay to run",
+  },
+  { key: "eci", label: "ECI", title: "Epoch Capabilities Index (Epoch AI)" },
+  { key: "tau", label: "τ²", title: "OpenRouter's τ²-bench airline accuracy (agentic tool use)" },
+  { key: "arena", label: "Arena", title: "LMArena text rating (human preference)" },
+] as const;
+
+export type QualityInput = (typeof QUALITY_INPUTS)[number]["key"];
+const QUALITY_KEYS: QualityInput[] = QUALITY_INPUTS.map((q) => q.key);
+
+/** Relative weight of each input in Q; only the ratios matter. */
+export type QualityWeights = Record<QualityInput, number>;
+
+/** Each quality weight runs 0 to this, in whole steps. */
+export const QUALITY_WEIGHT_MAX = 3;
+
+/**
+ * Usage counts most: it is revealed preference. Arena starts at 0 (people
+ * vote for style as much as substance) but has a slider.
+ */
+export const DEFAULT_QUALITY_WEIGHTS: QualityWeights = { usage: 3, eci: 1, tau: 1, arena: 0 };
+
+/**
+ * Inputs whose missing values are estimated from the model's other quality
+ * percentiles. ECI has its own estimate (eci.ts); usage is never estimated,
+ * because a model outside the top list really is little used.
+ */
+export const IMPUTED_INPUTS: QualityInput[] = ["arena", "tau"];
+/** Inputs an estimate may be made from: the capability measures, not usage. */
+export const IMPUTE_FROM: QualityInput[] = ["eci", "tau", "arena"];
+/** A straight-line fit between two percentile columns needs at least this many models with both. */
+export const MIN_IMPUTE_FIT = 5;
+
 export interface Weights {
   costWeight: number;
   timeWeight: number;
+  /** defaults to DEFAULT_QUALITY_WEIGHTS */
+  quality?: QualityWeights;
 }
 
 export const PRESETS = [
-  { key: "balanced", label: "Balanced", costWeight: 6, timeWeight: 2 },
-  { key: "background", label: "Background jobs", costWeight: 10, timeWeight: 0 },
-  { key: "interactive", label: "Interactive", costWeight: 4, timeWeight: 6 },
+  { key: "balanced", label: "Balanced", costWeight: 4, timeWeight: 1 },
+  { key: "background", label: "Background jobs", costWeight: 7, timeWeight: 0 },
+  { key: "interactive", label: "Interactive", costWeight: 3, timeWeight: 4 },
   { key: "raw", label: "Raw intelligence", costWeight: 0, timeWeight: 0 },
 ] as const;
 
@@ -283,9 +335,133 @@ export function presetByKey(key: string | null | undefined) {
   return PRESETS.find((p) => p.key === key) ?? null;
 }
 
-export function presetWeights(key: PresetKey): Weights {
+/** Every preset uses the default quality weights. */
+export function presetWeights(key: PresetKey): Required<Weights> {
   const p = presetByKey(key)!;
-  return { costWeight: p.costWeight, timeWeight: p.timeWeight };
+  return { costWeight: p.costWeight, timeWeight: p.timeWeight, quality: { ...DEFAULT_QUALITY_WEIGHTS } };
+}
+
+/** The weights Q uses: all zero falls back to equal weights. */
+export function effectiveQualityWeights(w: QualityWeights | undefined): QualityWeights {
+  const q = w ?? DEFAULT_QUALITY_WEIGHTS;
+  const clean = Object.fromEntries(
+    QUALITY_KEYS.map((k) => [k, Number.isFinite(q[k]) && q[k] > 0 ? q[k] : 0])
+  ) as QualityWeights;
+  return QUALITY_KEYS.some((k) => clean[k] > 0)
+    ? clean
+    : (Object.fromEntries(QUALITY_KEYS.map((k) => [k, 1])) as QualityWeights);
+}
+
+/** Percentile per input; null when the model has none and none could be estimated. */
+export type QualityPercentiles = Record<QualityInput, number | null>;
+
+/**
+ * Q: weighted mean of the available percentiles. Inputs with no value are
+ * left out and the rest reweighted; if none of the weighted inputs has a
+ * value, the available ones count equally.
+ */
+export function compositeQuality(p: QualityPercentiles, weights: QualityWeights): number {
+  let sum = 0;
+  let w = 0;
+  for (const k of QUALITY_KEYS) {
+    const v = p[k];
+    if (v == null || !(weights[k] > 0)) continue;
+    sum += weights[k] * v;
+    w += weights[k];
+  }
+  if (w > 0) return sum / w;
+  const avail = QUALITY_KEYS.flatMap((k) => (p[k] == null ? [] : [p[k]!]));
+  return avail.length ? avail.reduce((a, b) => a + b, 0) / avail.length : 0;
+}
+
+/** target percentile ≈ intercept + slope × source percentile, over models with both. */
+export interface PercentileFit {
+  target: QualityInput;
+  source: QualityInput;
+  intercept: number;
+  slope: number;
+  n: number;
+  r2: number;
+}
+
+/** Least-squares line y ≈ a + b·x; null with fewer than `min` points or no spread in x. */
+export function fitLine(
+  xs: number[],
+  ys: number[],
+  min = MIN_IMPUTE_FIT
+): { intercept: number; slope: number; n: number; r2: number } | null {
+  const n = Math.min(xs.length, ys.length);
+  if (n < Math.max(min, 2)) return null;
+  const mx = xs.slice(0, n).reduce((a, b) => a + b, 0) / n;
+  const my = ys.slice(0, n).reduce((a, b) => a + b, 0) / n;
+  let sxx = 0;
+  let sxy = 0;
+  let syy = 0;
+  for (let i = 0; i < n; i++) {
+    sxx += (xs[i] - mx) ** 2;
+    sxy += (xs[i] - mx) * (ys[i] - my);
+    syy += (ys[i] - my) ** 2;
+  }
+  if (sxx < 1e-12) return null;
+  const slope = sxy / sxx;
+  const intercept = my - slope * mx;
+  const r2 = syy > 0 ? (sxy * sxy) / (sxx * syy) : 1;
+  return { intercept, slope, n, r2 };
+}
+
+/**
+ * Fill missing percentiles of the `targets` columns. For each missing value,
+ * every `sources` column the model has a real (not estimated) value for gives
+ * a prediction from a straight-line fit between the two columns over the
+ * models that have both; the predictions are averaged and clamped to 0–100.
+ * Returns the filled columns, which cells were estimated, and the fits used.
+ */
+export function imputePercentiles(
+  cols: Record<QualityInput, Array<number | null>>,
+  targets: QualityInput[] = IMPUTED_INPUTS,
+  sources: QualityInput[] = IMPUTE_FROM,
+  min = MIN_IMPUTE_FIT
+): {
+  values: Record<QualityInput, Array<number | null>>;
+  estimated: Record<QualityInput, boolean[]>;
+  fits: PercentileFit[];
+} {
+  const n = Math.max(0, ...QUALITY_KEYS.map((k) => cols[k]?.length ?? 0));
+  const values = Object.fromEntries(
+    QUALITY_KEYS.map((k) => [k, Array.from({ length: n }, (_, i) => cols[k]?.[i] ?? null)])
+  ) as Record<QualityInput, Array<number | null>>;
+  const estimated = Object.fromEntries(
+    QUALITY_KEYS.map((k) => [k, new Array<boolean>(n).fill(false)])
+  ) as Record<QualityInput, boolean[]>;
+  const fits: PercentileFit[] = [];
+  for (const target of targets) {
+    const t = cols[target] ?? [];
+    for (const source of sources) {
+      if (source === target) continue;
+      const s = cols[source] ?? [];
+      const xs: number[] = [];
+      const ys: number[] = [];
+      for (let i = 0; i < n; i++) {
+        if (s[i] != null && t[i] != null) {
+          xs.push(s[i]!);
+          ys.push(t[i]!);
+        }
+      }
+      const f = fitLine(xs, ys, min);
+      if (f) fits.push({ target, source, ...f });
+    }
+    for (let i = 0; i < n; i++) {
+      if (t[i] != null) continue;
+      const preds = fits
+        .filter((f) => f.target === target && cols[f.source]?.[i] != null)
+        .map((f) => f.intercept + f.slope * cols[f.source]![i]!);
+      if (preds.length === 0) continue;
+      const v = preds.reduce((a, b) => a + b, 0) / preds.length;
+      values[target][i] = Math.min(100, Math.max(0, v));
+      estimated[target][i] = true;
+    }
+  }
+  return { values, estimated, fits };
 }
 
 export interface ScoredModel<M extends BenchModel = BenchModel> {
@@ -294,8 +470,19 @@ export interface ScoredModel<M extends BenchModel = BenchModel> {
   eci: number;
   /** ECI estimated from OpenRouter's GPQA and τ² because Epoch has not scored the model */
   eciEstimated: boolean;
-  /** Q, 0–100: percentile rank of `eci` among the ranked models */
+  /**
+   * Q, 0–100: weighted mean of the percentile ranks in `percentiles` among
+   * the ranked models (see compositeQuality)
+   */
   quality: number;
+  /** each input's percentile rank, 0–100, estimated where marked; null when unknown */
+  percentiles: QualityPercentiles;
+  /** LMArena text rating; null when not rated */
+  arena: number | null;
+  /** no Arena rating: its percentile is estimated from the model's other quality percentiles */
+  arenaEstimated: boolean;
+  /** no OpenRouter τ² result: its percentile is estimated from the model's other quality percentiles */
+  tauEstimated: boolean;
   cost: number | null; // geometric mean USD per task
   timeS: number | null; // geometric mean seconds per task
   tokens: number | null; // geometric mean output tokens per task
@@ -326,6 +513,12 @@ export interface ScoreResult<M extends BenchModel = BenchModel> {
   tiers: Map<Tier, ScoredModel<M>[]>;
   /** the GPQA + τ² → ECI fit behind estimated ECIs; null when there were too few models to fit */
   eciFit: EciFit | null;
+  /** quality weights actually used (all zero falls back to equal) */
+  qualityWeights: QualityWeights;
+  /** inputs with at least one real value among the ranked models; the others are left out of Q */
+  qualityAvailable: QualityInput[];
+  /** the percentile fits behind estimated Arena and τ² percentiles */
+  imputeFits: PercentileFit[];
 }
 
 export function isEligible(m: BenchModel): boolean {
@@ -342,7 +535,11 @@ export function isScorable(m: BenchModel): boolean {
   return isEligible(m);
 }
 
-/** Score = Q − costWeight·log2(C / median C) − timeWeight·log2(T / median T). A missing term counts as 0. */
+/**
+ * Score = Q − costWeight·log2(C / median C) − timeWeight·log2(T / median T).
+ * A missing term counts as 0. An estimated cost (or time) can only cost
+ * points: being cheaper than the median earns no bonus unless measured.
+ */
 export function valueScore(
   quality: number,
   cost: number | null,
@@ -350,14 +547,17 @@ export function valueScore(
   medianCost: number | null,
   medianTimeS: number | null,
   costWeight: number,
-  timeWeight: number
+  timeWeight: number,
+  estimated: { cost?: boolean; time?: boolean } = {}
 ): number {
   let score = quality;
   if (cost != null && medianCost != null && costWeight !== 0) {
-    score -= costWeight * Math.log2(cost / medianCost);
+    const term = costWeight * Math.log2(cost / medianCost);
+    score -= estimated.cost ? Math.max(0, term) : term;
   }
   if (timeS != null && medianTimeS != null && timeWeight !== 0) {
-    score -= timeWeight * Math.log2(timeS / medianTimeS);
+    const term = timeWeight * Math.log2(timeS / medianTimeS);
+    score -= estimated.time ? Math.max(0, term) : term;
   }
   return score;
 }
@@ -399,18 +599,24 @@ export function findDominators<T>(
 /**
  * Score every eligible model and bucket them into tiers.
  *
- * Quality: each model's Epoch Capabilities Index, or, for an OpenRouter-
- * benchmarked model Epoch has not scored, an ECI estimated by least squares
- * from its shrunk GPQA and τ² accuracies (fitted over the models that have
- * all three; see eci.ts). Q is the percentile rank of that ECI among the
- * ranked models. A model with no ECI and no estimate (too few models to fit)
- * is left out.
+ * Ranked models: each needs an Epoch Capabilities Index, or, for an
+ * OpenRouter-benchmarked model Epoch has not scored, an ECI estimated by
+ * least squares from its shrunk GPQA and τ² accuracies (fitted over the
+ * models that have all three; see eci.ts). A model with no ECI and no
+ * estimate (too few models to fit) is left out.
+ *
+ * Quality: Q is the weighted mean (weights.quality) of four percentile ranks
+ * among the ranked models: 7-day OpenRouter usage (outside the top list
+ * counts as lowest), the ECI, the shrunk τ² accuracy and the LMArena rating.
+ * A missing τ² or Arena percentile is estimated from the model's other
+ * capability percentiles (imputePercentiles); an input no ranked model has
+ * is left out of Q.
  *
  * Cost and time: geometric means over OpenRouter's two benchmark runs; for a
  * model OpenRouter has not benchmarked (model.estimate), cost is estimated
  * from list prices and time is unknown. The shrinkage means and the median
  * cost and time come from OpenRouter's results alone, so estimates do not
- * move the yardsticks.
+ * move the yardsticks, and an estimated cost earns no below-median bonus.
  */
 export function scoreModels<M extends BenchModel>(models: M[], weights: Weights): ScoreResult<M> {
   const eligible = models.filter(isScorable);
@@ -451,18 +657,54 @@ export function scoreModels<M extends BenchModel>(models: M[], weights: Weights)
     if (!eciFit || g == null || t == null) return [];
     return [{ model, adjusted, eci: predictEci(eciFit, g, t), eciEstimated: true }];
   });
-  const qualities = percentileRanks(withEci.map((b) => b.eci));
+
+  // Quality inputs as percentile ranks among the models that have them.
+  const ranksOf = (vals: Array<number | null>): Array<number | null> => {
+    const idx = vals.flatMap((v, i) => (v == null ? [] : [i]));
+    const ranks = percentileRanks(idx.map((i) => vals[i]!));
+    const out: Array<number | null> = new Array(vals.length).fill(null);
+    idx.forEach((i, j) => (out[i] = ranks[j]));
+    return out;
+  };
+  const finite = (v: number | null | undefined) => (v != null && Number.isFinite(v) ? v : null);
+  // Usage: a model outside the top list counts as the lowest. Unavailable (no model has any): left out.
+  const usageKnown = withEci.some((b) => b.model.usage != null);
+  const raw: Record<QualityInput, Array<number | null>> = {
+    eci: withEci.map((b) => b.eci),
+    tau: withEci.map((b) => b.adjusted.tau_bench_verified_airline ?? null),
+    arena: withEci.map((b) => finite(b.model.arena)),
+    usage: withEci.map((b) =>
+      usageKnown ? (b.model.usage && b.model.usage.tokens > 0 ? Math.log10(b.model.usage.tokens) : -Infinity) : null
+    ),
+  };
+  const observed = Object.fromEntries(QUALITY_KEYS.map((k) => [k, ranksOf(raw[k])])) as Record<
+    QualityInput,
+    Array<number | null>
+  >;
+  const imputed = imputePercentiles(observed);
+  const qualityAvailable = QUALITY_KEYS.filter((k) => observed[k].some((v) => v != null));
+  const qualityWeights = effectiveQualityWeights(weights.quality);
+  const percentilesOf = (i: number) =>
+    Object.fromEntries(QUALITY_KEYS.map((k) => [k, imputed.values[k][i]])) as QualityPercentiles;
+  const qualities = withEci.map((_, i) => compositeQuality(percentilesOf(i), qualityWeights));
 
   const base = withEci.map((b, i) => {
     const quality = qualities[i];
+    const q = {
+      quality,
+      percentiles: percentilesOf(i),
+      arena: finite(b.model.arena),
+      arenaEstimated: imputed.estimated.arena[i],
+      tauEstimated: imputed.estimated.tau[i],
+    };
     if (b.model.estimate) {
-      return { ...b, quality, cost: b.model.estimate.cost, timeS: null, tokens: null };
+      return { ...b, ...q, cost: b.model.estimate.cost, timeS: null, tokens: null };
     }
     const ms = BENCHMARK_KEYS.map((k) => b.model.metrics[k]!);
     const durations = ms.map((m) => (m.durationMs == null ? null : m.durationMs / 1000));
     return {
       ...b,
-      quality,
+      ...q,
       cost: geometricMean(ms.map((m) => m.cost)),
       timeS: geometricMean(durations),
       tokens: geometricMean(ms.map((m) => m.outputTokens)),
@@ -485,7 +727,8 @@ export function scoreModels<M extends BenchModel>(models: M[], weights: Weights)
       medianCost,
       medianTimeS,
       weights.costWeight,
-      weights.timeWeight
+      weights.timeWeight,
+      { cost: b.model.estimate != null }
     ),
     missingCost: b.cost == null,
     missingTime: b.timeS == null,
@@ -505,7 +748,50 @@ export function scoreModels<M extends BenchModel>(models: M[], weights: Weights)
   );
   ranked.forEach((r, i) => (r.rank = i + 1));
 
-  return { models: ranked, medianCost, medianTimeS, tiers, eciFit };
+  return {
+    models: ranked,
+    medianCost,
+    medianTimeS,
+    tiers,
+    eciFit,
+    qualityWeights,
+    qualityAvailable,
+    imputeFits: imputed.fits,
+  };
+}
+
+/** Label of a quality input, e.g. "τ²". */
+export function qualityLabel(k: QualityInput): string {
+  return QUALITY_INPUTS.find((q) => q.key === k)!.label;
+}
+
+/** Whether a scored model's percentile for `k` is estimated rather than measured. */
+export function isInputEstimated(
+  r: Pick<ScoredModel, "arenaEstimated" | "tauEstimated" | "eciEstimated">,
+  k: QualityInput
+): boolean {
+  return k === "arena" ? r.arenaEstimated : k === "tau" ? r.tauEstimated : k === "eci" ? r.eciEstimated : false;
+}
+
+/**
+ * How Q was built, for tooltips: "Q 77.6 = weighted mean of percentiles:
+ * Usage 86 × 3, ECI 95 × 1, τ² 34 × 1 (Arena 44 est., weight 0)".
+ */
+export function qualityBreakdown(
+  r: Pick<ScoredModel, "quality" | "percentiles" | "arenaEstimated" | "tauEstimated" | "eciEstimated">,
+  weights: QualityWeights
+): string {
+  const cell = (k: QualityInput) => {
+    const v = r.percentiles[k];
+    return `${qualityLabel(k)} ${v == null ? "—" : Math.round(v)}${isInputEstimated(r, k) ? " est." : ""}`;
+  };
+  const used = QUALITY_KEYS.filter((k) => weights[k] > 0 && r.percentiles[k] != null);
+  const unused = QUALITY_KEYS.filter((k) => !used.includes(k) && r.percentiles[k] != null);
+  return (
+    `Q ${r.quality.toFixed(1)} = weighted mean of percentile ranks: ` +
+    used.map((k) => `${cell(k)} × ${weights[k]}`).join(", ") +
+    (unused.length ? ` (not counted: ${unused.map(cell).join(", ")})` : "")
+  );
 }
 
 /** Benchmark model joined with the site catalog, as sent to the client. */
@@ -518,8 +804,6 @@ export interface ValueModel extends BenchModel {
   openWeights?: boolean | null;
   /** community sentiment (from getCachedSentiment); undefined until wired in, null when there is none */
   sentiment?: SentimentStat | null;
-  /** Arena rating (from getArenaRatings); undefined until wired in, null when unrated */
-  arena?: number | null;
 }
 
 export interface SentimentStat {

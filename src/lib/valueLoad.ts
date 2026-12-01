@@ -3,10 +3,12 @@ import { unstable_rethrow } from "next/navigation";
 import { getBaseModelsWithStats } from "./data";
 import { loadBenchmarks, loadUsage, type BenchmarkLoad, type UsageLoad } from "./valueData";
 import { rankUsage, type ScoreResult, type ScoredModel, type UsageStat, type ValueModel } from "./value";
-import { joinValueModels, scoreBalanced, withEci } from "./valueRows";
+import { joinValueModels, scoreBalanced, withArena, withEci } from "./valueRows";
 import { catalogFromOpenRouter, loadOpenRouterModels } from "./openrouterCatalog";
 import type { ModelWithStats } from "./types";
 import { loadEpochEci, type EciLoad } from "./epochData";
+import { loadArena, type ArenaLoad } from "./arenaData";
+import { bestRatings } from "./arena";
 import { buildEstimates, estimateInput } from "./estimates";
 import type { EciFit } from "./eci";
 
@@ -49,6 +51,8 @@ interface ValueDataCommon {
    */
   usage: Map<string, UsageStat> | null;
   eci: EciLoad;
+  /** LMArena leaderboards; when unavailable, Arena is left out of Q */
+  arena: ArenaLoad;
 }
 
 export type ValueData = ValueDataCommon &
@@ -76,14 +80,34 @@ export type ValueData = ValueDataCommon &
           /** ranked models whose ECI is estimated from OpenRouter's GPQA and τ² */
           estimatedEci: number;
           fit: EciFit | null;
+          /** ranked models with an LMArena rating */
+          withArena: number;
+          /** ranked models with an OpenRouter τ² result */
+          withTau: number;
+          /** ranked models in OpenRouter's 7-day usage top list */
+          withUsage: number;
+          /** LMArena text leaderboard publish date; null when Arena is unavailable */
+          arenaDate: string | null;
         };
       }
     | { ok: false; error: string }
   );
 
+/** Best LMArena text rating per OpenRouter id; null when Arena is unavailable. */
+function arenaTextRatings(arena: ArenaLoad): Map<string, number> | null {
+  if (!arena.ok) return null;
+  const out = new Map<string, number>();
+  for (const [id, entries] of Object.entries(arena.byModel)) {
+    const r = bestRatings(entries).text;
+    if (r != null) out.set(id, r);
+  }
+  return out;
+}
+
 /**
- * The one value loader. Benchmarks, Epoch Capabilities Index, 7-day usage and
- * the catalog, joined once and scored with the Balanced preset. Catalog models
+ * The one value loader. Benchmarks, Epoch Capabilities Index, LMArena
+ * ratings, 7-day usage and the catalog, joined once and scored with the
+ * Balanced preset. Catalog models
  * OpenRouter has not benchmarked but Epoch AI has an ECI for join as entries
  * with an estimated cost (model.estimate). The home page, /compare, /new,
  * /buzz and /api/value.json all read from here, so a model's tier, Q and
@@ -92,19 +116,23 @@ export type ValueData = ValueDataCommon &
  * `catalog` when the caller already loaded it. Never throws.
  */
 export async function loadValueData(catalog?: Catalog): Promise<ValueData> {
-  const [bench, usageLoad, cat, eci] = await Promise.all([
+  const [bench, usageLoad, cat, eci, arena] = await Promise.all([
     loadBenchmarks(),
     loadUsage(),
     catalog ?? loadCatalog(),
     loadEpochEci(),
+    loadArena(),
   ]);
   const usage = usageLoad.ok ? rankUsage(usageLoad.rows, bench.ok ? bench.permaslugs : {}) : null;
-  const common: ValueDataCommon = { bench, usageLoad, catalog: cat, usage, eci };
+  const common: ValueDataCommon = { bench, usageLoad, catalog: cat, usage, eci, arena };
   if (!bench.ok) return { ...common, ok: false, error: bench.error };
   if (!eci.ok) return { ...common, ok: false, error: `Epoch Capabilities Index unavailable: ${eci.error}` };
 
   const est = buildEstimates(estimateInput(bench, cat.models, eci.byId));
-  const models = joinValueModels([...withEci(bench.models, eci.byId), ...est], cat.byId, usage);
+  const models = withArena(
+    joinValueModels([...withEci(bench.models, eci.byId), ...est], cat.byId, usage),
+    arenaTextRatings(arena)
+  );
   const result = scoreBalanced(models);
   const estimatedEci = result.models.filter((r) => r.eciEstimated).length;
   return {
@@ -119,6 +147,14 @@ export async function loadValueData(catalog?: Catalog): Promise<ValueData> {
     showOpenWeights: models.some((m) => m.openWeights != null),
     lastRunAt: bench.lastRunAt ?? null,
     estimates: { count: est.length },
-    quality: { withEci: result.models.length - estimatedEci, estimatedEci, fit: result.eciFit },
+    quality: {
+      withEci: result.models.length - estimatedEci,
+      estimatedEci,
+      fit: result.eciFit,
+      withArena: result.models.filter((r) => r.arena != null).length,
+      withTau: result.models.filter((r) => r.model.metrics.tau_bench_verified_airline != null).length,
+      withUsage: result.models.filter((r) => r.model.usage != null).length,
+      arenaDate: arena.ok ? (arena.dates.text ?? null) : null,
+    },
   };
 }

@@ -358,11 +358,23 @@ export default function ValueScatter({
               <dd className="text-right font-mono text-foreground">
                 {activeRow.model.metrics.tau_bench_verified_airline
                   ? formatPct(activeRow.model.metrics.tau_bench_verified_airline.accuracy)
-                  : "—"}
+                  : activeRow.percentiles.tau != null
+                    ? `p${Math.round(activeRow.percentiles.tau)} est.`
+                    : "—"}
                 {activeRow.model.metrics.tau_bench_verified_airline &&
                   isThin(activeRow.model.metrics.tau_bench_verified_airline) &&
                   " †"}
               </dd>
+              {activeRow.percentiles.arena != null && (
+                <>
+                  <dt>Arena</dt>
+                  <dd className="text-right font-mono text-foreground">
+                    {activeRow.arena != null
+                      ? Math.round(activeRow.arena)
+                      : `p${Math.round(activeRow.percentiles.arena)} est.`}
+                  </dd>
+                </>
+              )}
               <dt>Cost/task</dt>
               <dd className="text-right font-mono text-foreground">
                 {activeRow.costEstimated && activeRow.cost != null ? "~" : ""}
@@ -398,6 +410,12 @@ export default function ValueScatter({
               <p className="mt-1 text-muted">
                 Not yet benchmarked by OpenRouter: no GPQA, τ² or time per task.{" "}
                 {estimateCostTitle(activeRow.model.estimate)}.
+              </p>
+            )}
+            {(activeRow.tauEstimated || activeRow.arenaEstimated) && (
+              <p className="mt-1 text-muted">
+                p… est.: the {[activeRow.tauEstimated && "τ²", activeRow.arenaEstimated && "Arena"].filter(Boolean).join(" and ")}{" "}
+                percentile is estimated from the model&apos;s other capability percentiles.
               </p>
             )}
             <p className="mt-1 text-muted">

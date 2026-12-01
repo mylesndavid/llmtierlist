@@ -86,6 +86,8 @@ export interface ReleaseValue {
   costEstimated?: boolean;
   /** Epoch has not scored it: ECI (so Q) estimated from OpenRouter's GPQA and τ² */
   eciEstimated?: boolean;
+  /** no OpenRouter τ² result: its percentile in Q is estimated */
+  tauEstimated?: boolean;
 }
 
 /** Tooltip for a release whose value numbers rest on an estimate; null when nothing is estimated. */
@@ -93,6 +95,9 @@ export function releaseEstimateNote(v: ReleaseValue): string | null {
   const parts: string[] = [];
   if (v.eciEstimated) {
     parts.push("Quality estimated from OpenRouter's GPQA and τ²: Epoch AI has not scored it on its Capabilities Index yet");
+  }
+  if (v.tauEstimated) {
+    parts.push("τ² percentile estimated from its other scores: OpenRouter has not run τ²-bench on it");
   }
   if (v.costEstimated) {
     parts.push("Cost per task estimated from list prices: OpenRouter has not benchmarked it yet");

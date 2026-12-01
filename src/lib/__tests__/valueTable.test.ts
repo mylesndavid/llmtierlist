@@ -142,7 +142,8 @@ describe("sortRows", () => {
 
   it("sorts by name and quality", () => {
     expect(ids(sortRows(rows, { key: "name", asc: true }))[0]).toBe("acme/big");
-    expect(ids(sortRows(rows, { key: "quality", asc: false }))[0]).toBe("acme/big");
+    // usage weighs most in Q: acme/mid is the most used, so it tops quality
+    expect(ids(sortRows(rows, { key: "quality", asc: false }))[0]).toBe("acme/mid");
   });
 
   it("sorts the optional sentiment and arena fields when present", () => {

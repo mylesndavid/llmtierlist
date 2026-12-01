@@ -1,20 +1,19 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { after } from "next/server";
 import { Suspense } from "react";
 import { DEFAULT_PRESET, presetByKey } from "@/lib/value";
 import { loadValueData } from "@/lib/valueLoad";
 import { withTableSignals } from "@/lib/valueSignals";
-import { loadArena } from "@/lib/arenaData";
 import ValueTierList from "@/components/ValueTierList";
 import ValueCredits from "@/components/ValueCredits";
 import { ECI_URL } from "@/lib/eci";
+import { ARENA_DATASET_URL } from "@/lib/arena";
 import AccountBanners from "@/components/AccountBanners";
 import NewThisWeek from "@/components/NewThisWeek";
 
-const TITLE = "Which LLM is worth it? Capability against cost per task";
+const TITLE = "Which LLM is worth it? Quality against cost per task";
 const DESCRIPTION =
-  "LLMs ranked by capability (Epoch AI's Capabilities Index) against what each task costs and how long it takes, from OpenRouter's benchmark runs.";
+  "LLMs ranked by quality (OpenRouter usage, Epoch AI's Capabilities Index, τ²-bench and LMArena) against what each task costs and how long it takes, from OpenRouter's benchmark runs.";
 
 export const metadata: Metadata = {
   title: { absolute: `${TITLE} · LLM Tier List` },
@@ -33,9 +32,6 @@ export default async function Home({
   const initialPreset = presetByKey(typeof preset === "string" ? preset : null)?.key ?? DEFAULT_PRESET;
   const { bench, usageLoad } = value;
   const table = value.ok ? await withTableSignals(value.models) : null;
-  // Arena ratings are read from cache only; on a cold cache, load them after
-  // the response so a later view has the column.
-  if (table && !table.arenaCached) after(() => loadArena());
   const models = table?.models ?? [];
   const costEstimated = value.ok ? value.estimates.count : 0;
   const lastRun = value.ok && value.lastRunAt ? new Date(value.lastRunAt) : null;
@@ -48,17 +44,28 @@ export default async function Home({
           Which model is worth it?
         </h1>
         <p className="mt-1 max-w-2xl text-muted">
-          Capability against what each task costs and how long it takes.
+          Quality against what each task costs and how long it takes.
         </p>
         <p className="mt-2 text-xs text-muted">
           {bench.ok ? (
             <>
               Data updated <time dateTime={bench.snapshotDate}>{bench.snapshotDate}</time> · quality from{" "}
+              {value.ok && value.showUsage && <>OpenRouter usage, </>}
               <a href={ECI_URL} className="underline hover:text-foreground">
                 Epoch AI&apos;s Capabilities Index
               </a>
               {value.ok && value.quality.estimatedEci > 0 && (
                 <> ({value.quality.estimatedEci} estimated from OpenRouter GPQA and τ²)</>
+              )}
+              , OpenRouter τ²-bench
+              {value.ok && value.arena.ok && (
+                <>
+                  {" "}(
+                  <a href={ARENA_DATASET_URL} className="underline hover:text-foreground">
+                    LMArena
+                  </a>{" "}
+                  optional)
+                </>
               )}
               , cost and time from{" "}
               <a href="https://openrouter.ai" className="underline hover:text-foreground">
@@ -119,7 +126,12 @@ export default async function Home({
         <NewThisWeek value={value} />
       </Suspense>
 
-      <ValueCredits bench={bench} usage={usageLoad} eci={value.ok} />
+      <ValueCredits
+        bench={bench}
+        usage={usageLoad}
+        eci={value.ok}
+        arenaDate={value.ok ? value.quality.arenaDate : null}
+      />
     </div>
   );
 }

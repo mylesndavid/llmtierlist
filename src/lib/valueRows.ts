@@ -24,6 +24,16 @@ export function withEci<M extends BenchModel>(models: M[], byId: Record<string, 
   return models.map((m) => ({ ...m, eci: Object.hasOwn(byId, m.id) ? byId[m.id] : null }));
 }
 
+/**
+ * Attach LMArena text ratings by exact OpenRouter id (null: not rated).
+ * With no ratings (Arena unavailable) the field stays undefined, so Arena is
+ * left out of Q rather than counted as unrated everywhere.
+ */
+export function withArena<M extends BenchModel>(models: M[], ratings: Map<string, number> | null): M[] {
+  if (!ratings) return models;
+  return models.map((m) => ({ ...m, arena: ratings.get(m.id) ?? null }));
+}
+
 /** The catalog fields the value join needs. */
 export interface CatalogRef {
   id: string;

@@ -4,11 +4,13 @@ import { formatContextWindow, formatPrice, modalityList, paramsDetail, plainDesc
 import { loadCatalog, loadValueData, type Catalog } from "@/lib/valueLoad";
 import { buildVerdict, verdictSide } from "@/lib/compareVerdict";
 import {
+  DEFAULT_QUALITY_WEIGHTS,
   formatCost,
   formatPct,
   formatSeconds,
   formatUsage,
   isThin,
+  qualityBreakdown,
   sampleLabel,
   type BenchmarkKey,
   type ScoredModel,
@@ -57,6 +59,12 @@ function SectionHead({ title, note }: { title: string; note?: React.ReactNode })
     </div>
   );
 }
+
+const W = DEFAULT_QUALITY_WEIGHTS;
+const QUALITY_NOTE =
+  `Q is a weighted mean of percentile ranks: OpenRouter usage (weight ${W.usage}), ECI (${W.eci}), ` +
+  `τ² (${W.tau})${W.arena > 0 ? `, Arena (${W.arena})` : ""}. ` +
+  (W.arena > 0 ? "GPQA is for information." : "Arena and GPQA are for information.");
 
 const Dash = () => <span className="text-muted">—</span>;
 
@@ -132,6 +140,42 @@ function Accuracy({ r, k, cls }: { r: Scored | null; k: BenchmarkKey; cls: strin
   );
 }
 
+/** τ² accuracy, or its estimated percentile when OpenRouter has no run. */
+function Tau({ r, cls }: { r: Scored | null; cls: string }) {
+  if (r && !r.model.metrics.tau_bench_verified_airline && r.percentiles.tau != null) {
+    return (
+      <>
+        <span className="font-mono text-muted">p{Math.round(r.percentiles.tau)} est.</span>
+        <span className="block text-[11px] font-normal text-muted">
+          No OpenRouter run; percentile estimated from its other scores
+        </span>
+      </>
+    );
+  }
+  return <Accuracy r={r} k="tau_bench_verified_airline" cls={cls} />;
+}
+
+/** LMArena text rating, or its estimated percentile when unrated. */
+function Arena({ r, cls }: { r: Scored | null; cls: string }) {
+  if (!r || r.percentiles.arena == null) return <Dash />;
+  if (r.arena == null) {
+    return (
+      <>
+        <span className="font-mono text-muted">p{Math.round(r.percentiles.arena)} est.</span>
+        <span className="block text-[11px] font-normal text-muted">Not rated; percentile estimated</span>
+      </>
+    );
+  }
+  return (
+    <>
+      <span className={`font-mono ${cls}`}>{Math.round(r.arena)}</span>
+      <span className="block text-[11px] font-normal text-muted">
+        LMArena text · p{Math.round(r.percentiles.arena)}
+      </span>
+    </>
+  );
+}
+
 function Eci({ r, cls }: { r: Scored | null; cls: string }) {
   if (!r) return <Dash />;
   const e = r.model.eci;
@@ -149,6 +193,15 @@ function Eci({ r, cls }: { r: Scored | null; cls: string }) {
             : "Epoch AI"}
       </span>
     </>
+  );
+}
+
+/** Q with its usage/ECI/τ² percentile mix in a tooltip. */
+function QualityCell({ r, cls, weights }: { r: Scored; cls: string; weights: Parameters<typeof qualityBreakdown>[1] | null }) {
+  return (
+    <span className={`cursor-help font-mono ${cls}`} title={weights ? qualityBreakdown(r, weights) : undefined}>
+      {r.quality.toFixed(1)}
+    </span>
   );
 }
 
@@ -257,6 +310,7 @@ export default async function ComparePairPage({ params }: { params: Promise<{ pa
   const [scoreA, scoreB] = pick(va?.score, vb?.score);
   const [qA, qB] = pick(va?.quality, vb?.quality);
   const [eA, eB] = pick(va?.eci, vb?.eci);
+  const [arA, arB] = pick(va?.arena, vb?.arena);
   const [gA, gB] = pick(va?.model.metrics.gpqa_diamond?.accuracy, vb?.model.metrics.gpqa_diamond?.accuracy);
   const [tA, tB] = pick(
     va?.model.metrics.tau_bench_verified_airline?.accuracy,
@@ -308,7 +362,7 @@ export default async function ComparePairPage({ params }: { params: Promise<{ pa
               <Link href="/" className="underline hover:text-foreground">
                 value tier list
               </Link>
-              . Q is the percentile rank by Epoch Capabilities Index; GPQA and τ² are for information.
+              . {QUALITY_NOTE}
             </>
           }
         />
@@ -324,16 +378,13 @@ export default async function ComparePairPage({ params }: { params: Promise<{ pa
         />
         <Row
           label="Quality (Q)"
-          a={va ? <span className={`font-mono ${qA}`}>{va.quality.toFixed(1)}</span> : <Dash />}
-          b={vb ? <span className={`font-mono ${qB}`}>{vb.quality.toFixed(1)}</span> : <Dash />}
+          a={va ? <QualityCell r={va} cls={qA} weights={value.ok ? value.result.qualityWeights : null} /> : <Dash />}
+          b={vb ? <QualityCell r={vb} cls={qB} weights={value.ok ? value.result.qualityWeights : null} /> : <Dash />}
         />
         <Row label="ECI" a={<Eci r={va} cls={eA} />} b={<Eci r={vb} cls={eB} />} />
+        <Row label="Arena" a={<Arena r={va} cls={arA} />} b={<Arena r={vb} cls={arB} />} />
         <Row label="GPQA" a={<Accuracy r={va} k="gpqa_diamond" cls={gA} />} b={<Accuracy r={vb} k="gpqa_diamond" cls={gB} />} />
-        <Row
-          label="τ²-bench"
-          a={<Accuracy r={va} k="tau_bench_verified_airline" cls={tA} />}
-          b={<Accuracy r={vb} k="tau_bench_verified_airline" cls={tB} />}
-        />
+        <Row label="τ²-bench" a={<Tau r={va} cls={tA} />} b={<Tau r={vb} cls={tB} />} />
         <Row
           label="Cost / task"
           a={va ? <span className={`font-mono ${cA}`}>{va.costEstimated && va.cost != null ? "~" : ""}{formatCost(va.cost)}</span> : <Dash />}
@@ -430,8 +481,8 @@ export default async function ComparePairPage({ params }: { params: Promise<{ pa
         </Link>
         {value.ok && (
           <span className="sm:ml-auto">
-            Quality: Epoch AI&apos;s Capabilities Index, CC BY 4.0 · cost, time and benchmarks:
-            OpenRouter, CC BY 4.0, snapshot {value.snapshotDate}
+            Quality: OpenRouter usage and τ²-bench, Epoch AI&apos;s Capabilities Index, LMArena, all
+            CC BY 4.0 · cost, time and benchmarks: OpenRouter, CC BY 4.0, snapshot {value.snapshotDate}
           </span>
         )}
       </div>

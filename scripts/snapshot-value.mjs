@@ -1,8 +1,14 @@
 // Store today's Balanced-preset value numbers for every ranked model, so
 // model pages can chart how a value score moves. Reads the site's own
 // /api/value.json (the same loaders and scoring the pages use, so `q` is the
-// percentile rank of the Epoch Capabilities Index) and upserts into the D1
+// composite quality: weighted percentiles of OpenRouter usage, Epoch
+// Capabilities Index, τ²-bench and LMArena) and upserts into the D1
 // value_snapshots table. Runs daily from GitHub Actions.
+//
+// Method changes show as steps in the stored history, not as real moves:
+// q switched to the ECI percentile when PR #6 shipped, and to the
+// usage/ECI/τ²/Arena composite (with new Balanced cost/time weights) from the
+// first snapshot after the composite-quality change ships.
 //
 // Usage: node scripts/snapshot-value.mjs
 // Env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_D1_DATABASE_ID,

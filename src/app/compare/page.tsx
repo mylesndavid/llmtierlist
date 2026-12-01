@@ -66,8 +66,9 @@ export default async function CompareEntry({
       <div>
         <h1 className="text-2xl font-bold">Compare models</h1>
         <p className="mt-1 max-w-2xl text-sm text-muted">
-          Head-to-head on quality (Epoch AI&apos;s Capabilities Index), cost and time per task
-          (OpenRouter benchmark runs), plus price, context and community votes.
+          Head-to-head on quality (OpenRouter usage, Epoch AI&apos;s Capabilities Index and
+          τ²-bench), cost and time per task (OpenRouter benchmark runs), plus price, context and
+          community votes.
         </p>
         {first && second && (
           <Link
@@ -96,8 +97,9 @@ export default async function CompareEntry({
           <Link href="/" className="underline hover:text-foreground">
             value tier list
           </Link>
-          . Quality: Epoch AI&apos;s Capabilities Index, CC BY 4.0. Cost and time: OpenRouter
-          benchmarks, CC BY 4.0, snapshot {value.snapshotDate}.
+          . Quality: OpenRouter usage and τ²-bench, CC BY 4.0, and Epoch AI&apos;s Capabilities
+          Index, CC BY 4.0. Cost and time: OpenRouter benchmarks, CC BY 4.0, snapshot{" "}
+          {value.snapshotDate}.
         </p>
       )}
     </div>

@@ -246,27 +246,36 @@ describe("scoreModels", () => {
     const by = Object.fromEntries(res.models.map((m) => [m.model.id, m]));
     // D has an ECI but only one OpenRouter benchmark: partial results are not ranked
     expect(Object.keys(by).sort()).toEqual(["A", "B", "C"]);
-    expect(by.A.quality).toBeCloseTo(100);
+    // No usage or Arena data: Q = (1·ECI pct + 1·τ² pct) / 2.
+    // ECI pct A 100, B 0, C 50; τ² pct C 100, A 50, B 0.
+    expect(res.qualityAvailable.sort()).toEqual(["eci", "tau"]);
+    expect(by.A.quality).toBeCloseTo(75);
     expect(by.B.quality).toBeCloseTo(0);
-    expect(by.C.quality).toBeCloseTo(50);
+    expect(by.C.quality).toBeCloseTo(75);
+    expect(by.C.percentiles).toEqual({ usage: null, eci: 50, tau: 100, arena: null });
     expect(by.A.eci).toBe(160);
     expect(res.models.every((m) => !m.eciEstimated && !m.costEstimated)).toBe(true);
     expect(res.medianCost).toBeCloseTo(0.02);
     expect(res.medianTimeS).toBeCloseTo(10);
-    // A: 100 − 6·log2(2) − 2·log2(1) = 94
-    // B: 0 − 6·log2(0.5) − 2·log2(0.5) = 8
-    // C: 50 − 6·log2(1) − 2·log2(2) = 48
-    expect(by.A.score).toBeCloseTo(94);
-    expect(by.B.score).toBeCloseTo(8);
-    expect(by.C.score).toBeCloseTo(48);
-    expect(res.models.map((m) => m.model.id)).toEqual(["A", "C", "B"]);
+    // Balanced: cost 4, time 1
+    // A: 75 − 4·log2(2) − 1·log2(1) = 71
+    // B: 0 − 4·log2(0.5) − 1·log2(0.5) = 5
+    // C: 75 − 4·log2(1) − 1·log2(2) = 74
+    expect(by.A.score).toBeCloseTo(71);
+    expect(by.B.score).toBeCloseTo(5);
+    expect(by.C.score).toBeCloseTo(74);
+    expect(res.models.map((m) => m.model.id)).toEqual(["C", "A", "B"]);
     expect(res.models.map((m) => m.rank)).toEqual([1, 2, 3]);
-    expect(res.models.every((m) => m.frontier)).toBe(true);
+    // C matches A's Q for half the cost
+    expect(by.A.frontier).toBe(false);
+    expect(by.A.dominatedBy?.id).toBe("C");
+    expect(by.B.frontier && by.C.frontier).toBe(true);
   });
 
-  it("takes Q from the ECI alone: GPQA and τ² do not move it", () => {
+  it("with only the ECI weighted, GPQA and τ² do not move Q", () => {
     // C has the best τ² and the worst GPQA, but its ECI sits in the middle
-    const res = scoreModels(models, presetWeights("raw"));
+    const eciOnly = { ...presetWeights("raw"), quality: { usage: 0, eci: 1, tau: 0, arena: 0 } };
+    const res = scoreModels(models, eciOnly);
     expect(res.models.map((m) => [m.model.id, m.quality])).toEqual([
       ["A", 100],
       ["C", 50],
@@ -274,7 +283,7 @@ describe("scoreModels", () => {
     ]);
     const swapped = scoreModels(
       [model("A", [0.1, 0.04, 10000], [0.1, 0.04, 10000], 160), ...models.slice(1, 3)],
-      presetWeights("raw")
+      eciOnly
     );
     expect(swapped.models.find((m) => m.model.id === "A")!.quality).toBe(100);
   });
