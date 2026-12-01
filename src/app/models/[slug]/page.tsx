@@ -4,11 +4,11 @@ import { notFound, redirect } from "next/navigation";
 import {
   getCurrentUser,
   getModelById,
-  getModelBySlug,
   getModelScoreHistory,
   getReviewsForModel,
   getUserVotes,
 } from "@/lib/data";
+import { loadModelForPage } from "@/lib/modelPage";
 import { plainDescription } from "@/lib/tiers";
 import VoteButtons from "@/components/VoteButtons";
 import StarRating from "@/components/StarRating";
@@ -24,6 +24,7 @@ import XPosts, { XPostsSkeleton } from "@/components/XPosts";
 import ArenaRatings from "@/components/ArenaRatings";
 import EpochBenchmarks from "@/components/EpochBenchmarks";
 import ProviderStats from "@/components/ProviderStats";
+import ModelValue from "@/components/ModelValue";
 
 export const dynamic = "force-dynamic";
 
@@ -33,24 +34,30 @@ export default async function ModelPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  const model = await getModelBySlug(slug);
+  // D1's catalog row, or the OpenRouter listing for a model the catalog sync has not picked up yet
+  const found = await loadModelForPage(slug);
   // custom entries belong to their creator's lists, not the public catalog
-  if (!model || model.is_custom) notFound();
+  if (!found || found.model.is_custom) notFound();
+  const { model } = found;
+  // Votes and reviews need the catalog row; a model only in OpenRouter's list has none yet.
+  const community = found.source === "d1";
 
   // Variants (thinking modes, service tiers) share the base model's page so
   // votes and reviews don't fragment.
-  if (model.variant && model.base_model_id) {
+  if (community && model.variant && model.base_model_id) {
     const base = await getModelById(model.base_model_id);
     if (base) redirect(`/models/${base.slug}`);
   }
 
-  const [reviews, userVotes, user, history, valueHistory] = await Promise.all([
-    getReviewsForModel(model.id),
-    getUserVotes(),
-    getCurrentUser(),
-    getModelScoreHistory(model.id),
-    getValueHistory(model.id),
-  ]);
+  const [reviews, userVotes, user, history, valueHistory] = community
+    ? await Promise.all([
+        getReviewsForModel(model.id),
+        getUserVotes(),
+        getCurrentUser(),
+        getModelScoreHistory(model.id),
+        getValueHistory(model.id),
+      ])
+    : [[], {} as Record<string, number>, null, [], []];
 
   const myReview = user ? reviews.find((r) => r.user_id === user.id) : undefined;
   const stats = model.stats;
@@ -85,22 +92,32 @@ export default async function ModelPage({
               ) : null}
             </p>
           </div>
-          <VoteButtons
-            modelId={model.id}
-            netScore={stats.net_score}
-            userVote={userVotes[model.id] ?? 0}
-            signedIn={!!user}
-            size="lg"
-          />
+          {community && (
+            <VoteButtons
+              modelId={model.id}
+              netScore={stats.net_score}
+              userVote={userVotes[model.id] ?? 0}
+              signedIn={!!user}
+              size="lg"
+            />
+          )}
         </div>
         <ExpandableText text={plainDescription(model.description)} />
         <div className="mt-4">
           <SpecGrid model={model} />
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted">
-          <span>
-            {stats.upvotes} up · {stats.downvotes} down
-          </span>
+          {community ? (
+            <span>
+              {stats.upvotes} up · {stats.downvotes} down
+            </span>
+          ) : (
+            <span>
+              {found.reason === "not-in-catalog"
+                ? "Just listed on OpenRouter: votes and reviews open once it reaches our catalog (synced every 6 hours)."
+                : "Votes and reviews are unavailable right now."}
+            </span>
+          )}
           <Link
             href={`/compare?a=${model.slug}`}
             className="underline decoration-dotted underline-offset-2 hover:text-foreground"
@@ -116,7 +133,11 @@ export default async function ModelPage({
         </div>
       </section>
 
-      <ScoreHistory points={history} live={stats.net_score} />
+      <Suspense fallback={null}>
+        <ModelValue modelId={model.id} />
+      </Suspense>
+
+      {community && <ScoreHistory points={history} live={stats.net_score} />}
 
       <ValueHistory points={valueHistory} />
 
@@ -135,33 +156,35 @@ export default async function ModelPage({
         <ProviderStats modelId={model.id} />
       </Suspense>
 
-      <section className="space-y-4">
-        <h2 className="text-xl font-bold">
-          Reviews <span className="text-sm font-normal text-muted">({reviews.length})</span>
-        </h2>
-        <ReviewForm
-          modelId={model.id}
-          modelSlug={model.slug}
-          signedIn={!!user}
-          existing={myReview ? { rating: myReview.rating, title: myReview.title, body: myReview.body } : undefined}
-        />
-        <div className="space-y-3">
-          {reviews.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted">
-              No reviews yet — be the first to review {model.name}.
-            </p>
-          ) : (
-            reviews.map((r) => (
-              <ReviewCard
-                key={r.id}
-                review={r}
-                isOwn={user?.id === r.user_id}
-                modelSlug={model.slug}
-              />
-            ))
-          )}
-        </div>
-      </section>
+      {community && (
+        <section className="space-y-4">
+          <h2 className="text-xl font-bold">
+            Reviews <span className="text-sm font-normal text-muted">({reviews.length})</span>
+          </h2>
+          <ReviewForm
+            modelId={model.id}
+            modelSlug={model.slug}
+            signedIn={!!user}
+            existing={myReview ? { rating: myReview.rating, title: myReview.title, body: myReview.body } : undefined}
+          />
+          <div className="space-y-3">
+            {reviews.length === 0 ? (
+              <p className="py-6 text-center text-sm text-muted">
+                No reviews yet — be the first to review {model.name}.
+              </p>
+            ) : (
+              reviews.map((r) => (
+                <ReviewCard
+                  key={r.id}
+                  review={r}
+                  isOwn={user?.id === r.user_id}
+                  modelSlug={model.slug}
+                />
+              ))
+            )}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

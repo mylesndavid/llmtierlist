@@ -1,5 +1,6 @@
 import { matchModel, type MatchIndex } from "./modelMatch";
 import { ECI_URL, type EciScore } from "./eci";
+import type { ProvisionalInfo } from "./provisional";
 
 /**
  * Epoch AI Benchmarking Hub (https://epoch.ai/benchmarks). Epoch's data is
@@ -191,6 +192,11 @@ export interface EpochScore {
   logUrl: string | null;
   /** Epoch's model version string, e.g. "claude-opus-4-8_max" */
   version: string;
+  /**
+   * Set only on the "Provisional ECI" entry the sync stores for a new model
+   * Epoch has not scored (see provisional.ts); not Epoch AI data
+   */
+  provisional?: ProvisionalInfo;
 }
 
 export interface EpochSnapshot {

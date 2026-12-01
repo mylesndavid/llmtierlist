@@ -5,7 +5,8 @@ import { cachedJson } from "./edgeCache";
 import { EPOCH_ZIP_URL, eciOf, epochSnapshotFromZip, parseEpochScores, type EpochScore } from "./epoch";
 import type { EciScore } from "./eci";
 import { buildMatchIndex } from "./modelMatch";
-import { loadMatchCandidates } from "./openrouterCatalog";
+import { loadOpenRouterModels } from "./openrouterCatalog";
+import { computeProvisionals, fetchReadme, provisionalOf, withoutProvisional } from "./provisional";
 import { d1Available } from "./xPanelStore";
 
 /**
@@ -19,7 +20,7 @@ export async function getEpochForModel(id: string): Promise<EpochScore[]> {
   if (!d1Available()) return [];
   try {
     const rows = await d1Query<{ scores: string }>("select scores from epoch_scores where model_id = ?", [id]);
-    return parseEpochScores(rows[0]?.scores);
+    return withoutProvisional(parseEpochScores(rows[0]?.scores));
   } catch (err) {
     unstable_rethrow(err);
     console.error("epoch: scores unavailable:", err instanceof Error ? err.message : err);
@@ -28,20 +29,38 @@ export async function getEpochForModel(id: string): Promise<EpochScore[]> {
 }
 
 export type EciLoad =
-  | { ok: true; byId: Record<string, EciScore>; source: "d1" | "zip" }
+  | {
+      ok: true;
+      /** Epoch AI's own ECI by OpenRouter id */
+      byId: Record<string, EciScore>;
+      /**
+       * Provisional ECIs the sync fitted from labs' model cards for new models
+       * Epoch has not scored (see provisional.ts); never Epoch's data
+       */
+      provisional: Record<string, EciScore>;
+      source: "d1" | "zip";
+    }
   | { ok: false; error: string };
 
-// v1 held GPQA Diamond only (the earlier estimate path); v2 holds the ECI.
-const ECI_CACHE_KEY = "epoch-eci-v2";
+interface EciData {
+  byId: Record<string, EciScore>;
+  provisional: Record<string, EciScore>;
+}
+
+// v1 held GPQA Diamond only (the earlier estimate path); v2 held the ECI; v3 adds provisional ECIs.
+const ECI_CACHE_KEY = "epoch-eci-v3";
 const TTL_S = 6 * 60 * 60;
 
-/** Epoch Capabilities Index per model from the stored epoch_scores rows. Throws on failure. */
-async function eciFromD1(): Promise<Record<string, EciScore>> {
+/** Epoch Capabilities Index (and stored provisional ECIs) per model from the epoch_scores rows. Throws on failure. */
+async function eciFromD1(): Promise<EciData> {
   const rows = await d1Query<{ model_id: string; scores: string }>("select model_id, scores from epoch_scores");
-  const out: Record<string, EciScore> = {};
+  const out: EciData = { byId: {}, provisional: {} };
   for (const r of rows) {
-    const e = eciOf(parseEpochScores(r.scores));
-    if (e) out[r.model_id] = e;
+    const scores = parseEpochScores(r.scores);
+    const e = eciOf(scores);
+    if (e) out.byId[r.model_id] = e;
+    const p = provisionalOf(scores);
+    if (p && !e) out.provisional[r.model_id] = p;
   }
   return out;
 }
@@ -49,21 +68,40 @@ async function eciFromD1(): Promise<Record<string, EciScore>> {
 /**
  * Local development only: parse Epoch's archive directly, as the daily sync
  * does, when D1 is not reachable (no credentials), so the ranking can be
- * previewed. Production pages read the stored rows only.
+ * previewed. It also fetches new models' cards for provisional ECIs, as the
+ * sync does. Production pages read the stored rows only.
  */
-async function eciFromZip(): Promise<Record<string, EciScore>> {
-  const res = await fetch(EPOCH_ZIP_URL, { headers: { Accept: "application/zip" } });
+async function eciFromZip(): Promise<EciData> {
+  const [res, or] = await Promise.all([
+    fetch(EPOCH_ZIP_URL, { headers: { Accept: "application/zip" } }),
+    loadOpenRouterModels(),
+  ]);
   if (!res.ok) throw new Error(`${EPOCH_ZIP_URL} returned ${res.status}`);
-  const snap = await epochSnapshotFromZip(await res.arrayBuffer(), buildMatchIndex(await loadMatchCandidates()));
-  const out: Record<string, EciScore> = {};
+  if (!or.ok) throw new Error(`OpenRouter model list unavailable: ${or.error}`);
+  const snap = await epochSnapshotFromZip(
+    await res.arrayBuffer(),
+    buildMatchIndex(or.models.map((m) => ({ id: m.id, name: m.name })))
+  );
+  const out: EciData = { byId: {}, provisional: {} };
   for (const [id, scores] of Object.entries(snap.byModel)) {
     const e = eciOf(scores);
-    if (e) out[id] = e;
+    if (e) out.byId[id] = e;
+  }
+  try {
+    const run = await computeProvisionals({
+      models: or.models,
+      eci: new Map(Object.entries(out.byId).map(([id, e]) => [id, e.value])),
+      now: new Date(),
+      fetchText: fetchReadme,
+    });
+    out.provisional = run.scores;
+  } catch (err) {
+    console.error("provisional eci: dev fallback failed:", err instanceof Error ? err.message : err);
   }
   return out;
 }
 
-let memory: { data: Record<string, EciScore>; source: "d1" | "zip"; ts: number } | null = null;
+let memory: { data: EciData; source: "d1" | "zip"; ts: number } | null = null;
 
 export function resetEpochEciMemoryCache() {
   memory = null;
@@ -77,16 +115,16 @@ export function resetEpochEciMemoryCache() {
  */
 export async function loadEpochEci(): Promise<EciLoad> {
   if (memory && Date.now() - memory.ts < TTL_S * 1000) {
-    return { ok: true, byId: memory.data, source: memory.source };
+    return { ok: true, ...memory.data, source: memory.source };
   }
   let error = "D1 is not configured";
   if (d1Available()) {
     try {
       // An empty table (sync not run yet) is cached briefly so it is retried soon.
-      const data = await cachedJson(ECI_CACHE_KEY, (d) => (Object.keys(d).length ? TTL_S : 300), eciFromD1);
-      if (Object.keys(data).length > 0) {
+      const data = await cachedJson(ECI_CACHE_KEY, (d) => (Object.keys(d.byId).length ? TTL_S : 300), eciFromD1);
+      if (Object.keys(data.byId).length > 0) {
         memory = { data, source: "d1", ts: Date.now() };
-        return { ok: true, byId: data, source: "d1" };
+        return { ok: true, ...data, source: "d1" };
       }
       error = "no Epoch Capabilities Index scores stored yet";
     } catch (err) {
@@ -99,7 +137,7 @@ export async function loadEpochEci(): Promise<EciLoad> {
     try {
       const data = await eciFromZip();
       memory = { data, source: "zip", ts: Date.now() };
-      return { ok: true, byId: data, source: "zip" };
+      return { ok: true, ...data, source: "zip" };
     } catch (err) {
       unstable_rethrow(err);
       error = err instanceof Error ? err.message : String(err);

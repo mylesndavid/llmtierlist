@@ -1,4 +1,5 @@
 import {
+  isNewRelease,
   presetWeights,
   scoreModels,
   type BenchModel,
@@ -43,31 +44,37 @@ export interface CatalogRef {
   vendor_slug: string;
   /** "open-weights" marks an open-weights model; missing means unknown */
   license?: string | null;
+  /** YYYY-MM-DD; decides whether usage counts yet (see isNewRelease) */
+  release_date?: string | null;
 }
 
 /**
  * Join benchmark models with the catalog and usage. Models missing from the
- * catalog keep their benchmark name and get no slug and no license.
+ * catalog keep their benchmark name and get no slug and no license. With a
+ * `usageDate` (the usage snapshot day), a catalog model released less than
+ * a week before it is flagged usageExcludedNew, so its usage stays out of Q.
  */
 export function joinValueModels(
   bench: BenchModel[],
   catalog: Map<string, CatalogRef>,
-  usage: Map<string, UsageStat> | null
+  usage: Map<string, UsageStat> | null,
+  usageDate: string | null = null
 ): ValueModel[] {
   return bench.map((m) => {
     const c = catalog.get(m.id);
     const u = usage?.get(m.id) ?? null;
-    return c
-      ? {
-          ...m,
-          name: c.name,
-          vendor: c.vendor,
-          vendorSlug: c.vendor_slug,
-          slug: c.slug,
-          usage: u,
-          openWeights: c.license == null ? null : c.license === "open-weights",
-        }
-      : { ...m, slug: null, usage: u, openWeights: null };
+    if (!c) return { ...m, slug: null, usage: u, openWeights: null };
+    const out: ValueModel = {
+      ...m,
+      name: c.name,
+      vendor: c.vendor,
+      vendorSlug: c.vendor_slug,
+      slug: c.slug,
+      usage: u,
+      openWeights: c.license == null ? null : c.license === "open-weights",
+    };
+    if (usage && isNewRelease(c.release_date, usageDate)) out.usageExcludedNew = true;
+    return out;
   });
 }
 

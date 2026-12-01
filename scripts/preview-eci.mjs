@@ -4,11 +4,17 @@
 // τ²-bench airline and the LMArena text rating (missing τ²/Arena percentiles
 // estimated from the others); cost and time from OpenRouter's benchmark runs
 // (estimated from list prices for models OpenRouter has not benchmarked).
+// New models neither Epoch nor OpenRouter has scored get a provisional ECI
+// fitted from their Hugging Face card's benchmark table (as
+// scripts/sync-epoch.mjs stores it) or from src/data/provisional.json, and a
+// model released less than 7 days before the usage data has its usage left
+// out of Q; both are listed at the end.
 // Read-only and needs no secrets: it downloads OpenRouter's benchmark and
 // rankings exports and model list, Epoch AI's archive and LMArena's
-// leaderboard (Hugging Face datasets-server, as the site does), then runs the
-// site's own code (src/lib/valueData.ts, arenaData.ts, openrouterCatalog.ts,
-// epoch.ts, modelMatch.ts, estimates.ts, eci.ts, valueRows.ts, value.ts),
+// leaderboard (Hugging Face datasets-server, as the site does) and new models'
+// Hugging Face cards, then runs the site's own code (src/lib/valueData.ts,
+// arenaData.ts, openrouterCatalog.ts, epoch.ts, modelMatch.ts, estimates.ts,
+// eci.ts, provisional.ts, valueRows.ts, value.ts),
 // bundled in memory with esbuild as scripts/sync-epoch.mjs does.
 //
 // The catalog here is the OpenRouter list (the site's D1-less fallback);
@@ -54,6 +60,8 @@ async function loadLib() {
         export { eciFitFormula, eciFitDroppedNote, fitEci } from "./src/lib/eci.ts";
         export { joinValueModels, withArena, withEci } from "./src/lib/valueRows.ts";
         export { PRESETS, QUALITY_INPUTS, formatCost, formatSeconds, presetWeights, rankUsage, scoreModels } from "./src/lib/value.ts";
+        export { computeProvisionals, fetchReadme, mergeEci, overrideScores } from "./src/lib/provisional.ts";
+        export { default as provisionalOverrides } from "./src/data/provisional.json";
       `,
       resolveDir: root,
       loader: "ts",
@@ -107,12 +115,27 @@ if (arena.ok) {
   }
 }
 const usage = usageLoad.ok ? lib.rankUsage(usageLoad.rows, bench.permaslugs) : null;
+const usageDate = usageLoad.ok ? usageLoad.snapshotDate : null;
+
+// Provisional ECIs, as scripts/sync-epoch.mjs computes and stores them.
+console.error("Fetching new models' Hugging Face cards for provisional ECIs…");
+const prov = await lib.computeProvisionals({
+  models: or.models,
+  eci: new Map(Object.entries(eci).map(([id, e]) => [id, e.value])),
+  now: new Date(),
+  fetchText: lib.fetchReadme,
+});
+const overrides = lib.overrideScores(lib.provisionalOverrides);
 
 const catalog = lib.catalogFromOpenRouter(or.models);
 const byId = new Map(catalog.map((m) => [m.id, m]));
-const input = lib.estimateInput(bench, catalog, eci);
+// Same as valueLoad.ts: provisional ECIs only reach buildEstimates (models without any OpenRouter result).
+const input = lib.estimateInput(bench, catalog, lib.mergeEci(eci, prov.scores, overrides));
 const est = lib.buildEstimates(input);
-const models = lib.withArena(lib.joinValueModels([...lib.withEci(bench.models, eci), ...est], byId, usage), ratings);
+const models = lib.withArena(
+  lib.joinValueModels([...lib.withEci(bench.models, eci), ...est], byId, usage, usageDate),
+  ratings
+);
 const scored = Object.fromEntries(lib.PRESETS.map((p) => [p.key, lib.scoreModels(models, lib.presetWeights(p.key))]));
 const balanced = scored.balanced;
 
@@ -126,6 +149,8 @@ const row = (r) => ({
   tauEstimated: r.tauEstimated,
   eci: r.eci,
   eciEstimated: r.eciEstimated,
+  eciProvisional: r.eciProvisional,
+  usageExcludedNew: r.model.usageExcludedNew ?? false,
   arena: r.arena,
   usage: r.model.usage,
   cost: r.cost,
@@ -166,6 +191,23 @@ const result = {
   ),
   medianCost: balanced.medianCost,
   medianTimeS: balanced.medianTimeS,
+  provisionalLog: prov.log,
+  provisional: balanced.models
+    .filter((r) => r.eciProvisional)
+    .map((r) => ({
+      ...row(r),
+      method: r.model.eci.provisional.method,
+      source: r.model.eci.provisional.source,
+      raw: r.model.eci.provisional.raw ?? null,
+      clamped: r.model.eci.provisional.clamped ?? false,
+      compared: r.model.eci.provisional.compared,
+      rows: r.model.eci.provisional.rows,
+    })),
+  // computed but not ranked: OpenRouter has results for them (or they are outside the estimate window)
+  provisionalUnused: Object.keys({ ...prov.scores, ...overrides }).filter(
+    (id) => !balanced.models.some((r) => r.model.id === id && r.eciProvisional)
+  ),
+  usageExcludedNew: balanced.models.filter((r) => r.model.usageExcludedNew).map(row),
 };
 
 if (JSON_OUT) {
@@ -221,11 +263,11 @@ const line = (r) =>
     lpad(r.rank, 3),
     pad(r.id, 40),
     lpad(num(r.quality), 5),
-    lpad(pctCell(r, "usage"), 5),
+    lpad(r.usageExcludedNew ? "new" : pctCell(r, "usage"), 5),
     lpad(pctCell(r, "eci"), 5),
     lpad(pctCell(r, "tau"), 5),
     lpad(pctCell(r, "arena"), 5),
-    lpad(`${num(r.eci)}${r.eciEstimated ? "e" : ""}`, 9),
+    lpad(`${num(r.eci)}${r.eciEstimated ? "e" : r.eciProvisional ? "p" : ""}`, 9),
     lpad(r.arena == null ? "—" : Math.round(r.arena), 6),
     lpad(`${r.costEstimated ? "~" : ""}${lib.formatCost(r.cost)}`, 9),
     lpad(lib.formatSeconds(r.timeS), 8),
@@ -256,3 +298,25 @@ for (const [key, rows] of Object.entries(result.presets)) {
   console.log(header);
   for (const r of rows) console.log(line(r));
 }
+
+console.log(`\nProvisional ECIs from new models' Hugging Face cards (p = provisional; ranked of ${result.ranked}):`);
+for (const line of result.provisionalLog) console.log(`  ${line}`);
+if (result.provisionalUnused.length) {
+  console.log(`  computed but not used (OpenRouter has results, or outside the estimate window): ${result.provisionalUnused.join(", ")}`);
+}
+console.log(header);
+for (const r of result.provisional) console.log(line(r));
+for (const r of result.provisional) {
+  console.log(
+    `\n  ${r.id}: provisional ECI ${num(r.eci)} (${r.method}${r.clamped ? `, clamped from ${num(r.raw)}` : ""}) — rank ${r.rank}, tier ${r.tier}, Q ${num(r.quality)}, score ${num(r.score)}, frontier ${r.frontier ? "yes" : "no"}`
+  );
+  console.log(`    source: ${r.source}`);
+  console.log(`    compared: ${r.compared.map((c) => `${c.column} → ${c.id} (${num(c.eci)})`).join(", ")}`);
+  for (const x of r.rows) {
+    console.log(`    ${pad(x.benchmark.slice(0, 44), 44)} ${lpad(x.target, 7)} → ${lpad(num(x.predicted), 6)}  R² ${x.r2.toFixed(2)}  n ${x.models.length}`);
+  }
+}
+
+console.log(`\nUsage not counted yet (released < 7 days before the ${result.usageDate ?? "usage"} snapshot):`);
+console.log(header);
+for (const r of result.usageExcludedNew) console.log(line(r));

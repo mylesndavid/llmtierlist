@@ -1,5 +1,5 @@
 // Record today's standing for every tracked model, so the site can chart how
-// opinion moves over time. Runs daily from GitHub Actions.
+// opinion moves over time. Runs every 6 hours from GitHub Actions (one row per day).
 //
 // Usage: node scripts/snapshot-scores.mjs
 

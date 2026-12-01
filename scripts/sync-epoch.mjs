@@ -3,7 +3,17 @@
 // request (the unzip and parse alone took 30-60 ms of CPU locally). Each row's
 // scores include the Epoch Capabilities Index (value and interval), which is
 // the value ranking's quality measure; the rest are shown on model pages.
-// Runs daily from GitHub Actions.
+// Runs every 6 hours from GitHub Actions.
+//
+// It also stores a provisional ECI for each catalog model released in the
+// last 30 days that Epoch has not scored, fitted from the benchmark table on
+// the model's Hugging Face card against the models it compares itself to
+// (src/lib/provisional.ts). That entry ("Provisional ECI", with a
+// `provisional` object naming the source and the rows used) sits in the same
+// epoch_scores row, written in the same pass, so the stale-row cleanup below
+// never removes a fresh one and drops it once Epoch scores the model or it
+// ages out. Pages ignore it once OpenRouter benchmarks the model. When a card
+// cannot be fetched, the previously stored provisional entry is kept.
 //
 // Uses the same parser and model matcher as the site (src/lib/epoch.ts and
 // src/lib/modelMatch.ts), bundled in memory with esbuild, which `npm ci`
@@ -50,7 +60,11 @@ async function d1(sql, params = []) {
 async function loadLib() {
   const out = await build({
     stdin: {
-      contents: `export * from "./src/lib/epoch.ts"; export { buildMatchIndex } from "./src/lib/modelMatch.ts";`,
+      contents: `
+        export * from "./src/lib/epoch.ts";
+        export { buildMatchIndex } from "./src/lib/modelMatch.ts";
+        export { computeProvisionals, fetchReadme, provisionalEntry, provisionalOf, provisionalCandidates } from "./src/lib/provisional.ts";
+      `,
       resolveDir: root,
       loader: "ts",
     },
@@ -64,7 +78,18 @@ async function loadLib() {
   return import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
 }
 
-const { EPOCH_ZIP_URL, buildMatchIndex, epochSnapshotFromZip, epochRows } = await loadLib();
+const {
+  EPOCH_ZIP_URL,
+  buildMatchIndex,
+  epochSnapshotFromZip,
+  epochRows,
+  eciOf,
+  parseEpochScores,
+  computeProvisionals,
+  fetchReadme,
+  provisionalEntry,
+  provisionalOf,
+} = await loadLib();
 
 console.log("Fetching the OpenRouter model list…");
 const orRes = await fetch("https://openrouter.ai/api/v1/models", { headers: { Accept: "application/json" } });
@@ -72,9 +97,8 @@ if (!orRes.ok) {
   console.error(`OpenRouter returned ${orRes.status}`);
   process.exit(1);
 }
-const candidates = ((await orRes.json()).data ?? [])
-  .filter((m) => typeof m?.id === "string")
-  .map((m) => ({ id: m.id, name: typeof m.name === "string" ? m.name : undefined }));
+const orModels = ((await orRes.json()).data ?? []).filter((m) => typeof m?.id === "string");
+const candidates = orModels.map((m) => ({ id: m.id, name: typeof m.name === "string" ? m.name : undefined }));
 if (candidates.length === 0) {
   console.error("OpenRouter model list is empty");
   process.exit(1);
@@ -88,11 +112,50 @@ if (!zipRes.ok) {
 }
 const t0 = performance.now();
 const snap = await epochSnapshotFromZip(await zipRes.arrayBuffer(), buildMatchIndex(candidates));
-const rows = epochRows(snap);
-console.log(`Parsed and matched ${rows.length} models in ${Math.round(performance.now() - t0)} ms.`);
+console.log(`Parsed and matched ${Object.keys(snap.byModel).length} models in ${Math.round(performance.now() - t0)} ms.`);
 for (const [name, c] of Object.entries(snap.coverage)) {
   console.log(`  ${name}: ${c.matchedModels} of ${c.models} matched${c.unmatched.length ? `, ${c.unmatched.length} unmatched` : ""}`);
 }
+
+// Provisional ECIs for new models Epoch has not scored, from their model cards.
+const eciById = new Map();
+for (const [id, scores] of Object.entries(snap.byModel)) {
+  const e = eciOf(scores);
+  if (e) eciById.set(id, e.value);
+}
+console.log("Fitting provisional ECIs from new models' Hugging Face cards…");
+const prov = await computeProvisionals({
+  models: orModels.map((m) => ({
+    id: m.id,
+    name: typeof m.name === "string" ? m.name : m.id,
+    created: Number(m.created),
+    hugging_face_id: typeof m.hugging_face_id === "string" ? m.hugging_face_id : null,
+  })),
+  eci: eciById,
+  now: new Date(),
+  fetchText: fetchReadme,
+});
+for (const line of prov.log) console.log(`  ${line}`);
+if (prov.failed.length && !DRY_RUN) {
+  // A card that could not be fetched keeps its previous provisional ECI, so a
+  // Hugging Face outage does not drop new models from the ranking.
+  const prev = await d1(
+    `select model_id, scores from epoch_scores where model_id in (${prov.failed.map(() => "?").join(", ")})`,
+    prov.failed
+  );
+  for (const r of prev) {
+    const p = provisionalOf(parseEpochScores(r.scores));
+    if (p) {
+      prov.scores[r.model_id] = p;
+      console.log(`  ${r.model_id}: kept the stored provisional ECI ${p.value.toFixed(1)}`);
+    }
+  }
+}
+for (const [id, score] of Object.entries(prov.scores)) {
+  (snap.byModel[id] ??= []).push(provisionalEntry(score));
+}
+console.log(`Provisional ECIs: ${Object.keys(prov.scores).length}.`);
+const rows = epochRows(snap);
 
 if (DRY_RUN) {
   console.log("Dry run: nothing written.");

@@ -11,6 +11,11 @@ import { loadArena, type ArenaLoad } from "./arenaData";
 import { bestRatings } from "./arena";
 import { buildEstimates, estimateInput } from "./estimates";
 import type { EciFit } from "./eci";
+import { mergeEci, overrideScores } from "./provisional";
+import provisionalOverrides from "../data/provisional.json";
+
+/** Hand-entered provisional ECIs (src/data/provisional.json), for new models without a card table. */
+const OVERRIDES = overrideScores(provisionalOverrides);
 
 export interface Catalog {
   /** "d1" is the real catalog with community stats; "openrouter" is the fallback without them */
@@ -79,6 +84,10 @@ export type ValueData = ValueDataCommon &
           withEci: number;
           /** ranked models whose ECI is estimated from OpenRouter's GPQA and τ² */
           estimatedEci: number;
+          /** ranked models with a provisional ECI from the lab's own benchmarks (see provisional.ts) */
+          provisionalEci: number;
+          /** ranked models released too recently for usage to count in Q */
+          usageExcludedNew: number;
           fit: EciFit | null;
           /** ranked models with an LMArena rating */
           withArena: number;
@@ -128,18 +137,22 @@ export async function loadValueData(catalog?: Catalog): Promise<ValueData> {
   if (!bench.ok) return { ...common, ok: false, error: bench.error };
   if (!eci.ok) return { ...common, ok: false, error: `Epoch Capabilities Index unavailable: ${eci.error}` };
 
-  const est = buildEstimates(estimateInput(bench, cat.models, eci.byId));
+  // Provisional ECIs reach only buildEstimates, which skips every model with
+  // an OpenRouter result; Epoch's own ECI always wins.
+  const est = buildEstimates(estimateInput(bench, cat.models, mergeEci(eci.byId, eci.provisional, OVERRIDES)));
+  const usageDate = usageLoad.ok ? usageLoad.snapshotDate : null;
   const models = withArena(
-    joinValueModels([...withEci(bench.models, eci.byId), ...est], cat.byId, usage),
+    joinValueModels([...withEci(bench.models, eci.byId), ...est], cat.byId, usage, usageDate),
     arenaTextRatings(arena)
   );
   const result = scoreBalanced(models);
   const estimatedEci = result.models.filter((r) => r.eciEstimated).length;
+  const provisionalEci = result.models.filter((r) => r.eciProvisional).length;
   return {
     ...common,
     ok: true,
     snapshotDate: bench.snapshotDate,
-    usageDate: usageLoad.ok ? usageLoad.snapshotDate : null,
+    usageDate,
     models,
     result,
     byId: new Map(result.models.map((r) => [r.model.id, r])),
@@ -148,8 +161,10 @@ export async function loadValueData(catalog?: Catalog): Promise<ValueData> {
     lastRunAt: bench.lastRunAt ?? null,
     estimates: { count: est.length },
     quality: {
-      withEci: result.models.length - estimatedEci,
+      withEci: result.models.length - estimatedEci - provisionalEci,
       estimatedEci,
+      provisionalEci,
+      usageExcludedNew: result.models.filter((r) => r.model.usageExcludedNew).length,
       fit: result.eciFit,
       withArena: result.models.filter((r) => r.arena != null).length,
       withTau: result.models.filter((r) => r.model.metrics.tau_bench_verified_airline != null).length,

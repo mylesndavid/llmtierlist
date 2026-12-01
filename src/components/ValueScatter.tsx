@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { placeLabels } from "@/lib/scatterLabels";
 import { estimateCostTitle } from "@/lib/estimates";
+import { provisionalSummary } from "@/lib/provisionalText";
 import {
   formatCost,
   formatUsage,
@@ -13,6 +14,7 @@ import {
   formatPct,
   formatSeconds,
   formatTokens,
+  USAGE_NEW_LABEL,
   type ScoredModel,
   type ValueModel,
 } from "@/lib/value";
@@ -20,6 +22,8 @@ import {
 type Row = ScoredModel<ValueModel>;
 
 const PAD = { top: 14, right: 18, bottom: 40, left: 44 };
+/** Outline of a provisional point (ECI from the lab's own benchmarks): amber, like its table badge. */
+const PROVISIONAL = "#fbbf24";
 const TOOLTIP_W = 224;
 
 /** Cost-axis ticks at 1–3 steps per decade between lo and hi. */
@@ -120,7 +124,8 @@ export default function ValueScatter({
   if (points.length === 0) return null;
 
   const activeRow = points.find((r) => r.model.id === active) ?? null;
-  const anyEstimated = points.some((r) => r.costEstimated);
+  const anyEstimated = points.some((r) => r.costEstimated && !r.eciProvisional);
+  const anyProvisional = points.some((r) => r.eciProvisional);
   // draw dominated first so frontier points sit on top
   const ordered = [...points].sort((a, b) => Number(a.frontier) - Number(b.frontier));
 
@@ -162,6 +167,14 @@ export default function ValueScatter({
               />
             </svg>
             Not yet benchmarked by OpenRouter (cost estimated)
+          </span>
+        )}
+        {anyProvisional && (
+          <span className="flex items-center gap-1.5">
+            <svg width="10" height="10" aria-hidden>
+              <circle cx="5" cy="5" r="3.5" fill="var(--surface)" stroke={PROVISIONAL} strokeWidth="1.5" />
+            </svg>
+            Provisional (lab-reported benchmarks)
           </span>
         )}
         <span className="ml-auto hidden sm:inline">Hover for details, click to open the model</span>
@@ -276,7 +289,7 @@ export default function ValueScatter({
                 data-point
                 tabIndex={0}
                 role={r.model.slug ? "link" : "button"}
-                aria-label={`${r.model.name}: quality ${r.quality.toFixed(1)}, ${r.costEstimated ? "about " : ""}${formatCost(r.cost)} per task${r.frontier ? ", frontier" : ""}${r.costEstimated ? ", cost estimated" : ""}`}
+                aria-label={`${r.model.name}: quality ${r.quality.toFixed(1)}, ${r.costEstimated ? "about " : ""}${formatCost(r.cost)} per task${r.frontier ? ", frontier" : ""}${r.costEstimated ? ", cost estimated" : ""}${r.eciProvisional ? ", provisional" : ""}`}
                 onMouseEnter={() => setActive(r.model.id)}
                 onFocus={() => setActive(r.model.id)}
                 onBlur={() => setActive((a) => (a === r.model.id ? null : a))}
@@ -295,7 +308,18 @@ export default function ValueScatter({
               >
                 {/* larger invisible hit target */}
                 <circle cx={cx} cy={cy} r="11" fill="transparent" />
-                {r.costEstimated ? (
+                {r.eciProvisional ? (
+                  // Provisional: hollow, solid amber outline
+                  <circle
+                    data-provisional
+                    cx={cx}
+                    cy={cy}
+                    r={isActive ? 6 : 4.5}
+                    fill="var(--surface)"
+                    stroke={PROVISIONAL}
+                    strokeWidth={r.frontier || isActive ? 2 : 1.5}
+                  />
+                ) : r.costEstimated ? (
                   // Estimated: hollow, dashed outline
                   <circle
                     data-estimated
@@ -346,6 +370,7 @@ export default function ValueScatter({
               <dd className="text-right font-mono text-foreground">
                 {activeRow.eci.toFixed(1)}
                 {activeRow.eciEstimated && " est."}
+                {activeRow.eciProvisional && " prov."}
               </dd>
               <dt>GPQA</dt>
               <dd className="text-right font-mono text-foreground">
@@ -388,7 +413,11 @@ export default function ValueScatter({
                 <>
                   <dt>Usage (7d)</dt>
                   <dd className="text-right font-mono text-foreground">
-                    {activeRow.model.usage ? formatUsage(activeRow.model.usage) : "—"}
+                    {activeRow.model.usageExcludedNew
+                      ? "new"
+                      : activeRow.model.usage
+                        ? formatUsage(activeRow.model.usage)
+                        : "—"}
                   </dd>
                 </>
               )}
@@ -405,6 +434,14 @@ export default function ValueScatter({
                 Epoch AI has not scored this model, so its ECI is estimated from OpenRouter&apos;s GPQA
                 and τ².
               </p>
+            )}
+            {activeRow.model.eci?.provisional && (
+              <p className="mt-1 text-amber-300">
+                Provisional: {provisionalSummary(activeRow.model.vendor, activeRow.model.eci.provisional)}.
+              </p>
+            )}
+            {activeRow.model.usageExcludedNew && showUsage && (
+              <p className="mt-1 text-muted">Usage: {USAGE_NEW_LABEL}.</p>
             )}
             {activeRow.model.estimate && (
               <p className="mt-1 text-muted">

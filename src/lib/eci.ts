@@ -1,3 +1,5 @@
+import type { ProvisionalInfo } from "./provisional";
+
 /**
  * Epoch Capabilities Index (ECI): Epoch AI's single capability score, built
  * from dozens of benchmarks (reasoning, maths, coding, agentic tasks). It is
@@ -22,6 +24,12 @@ export interface EciScore {
   version: string | null;
   /** YYYY-MM-DD */
   date: string | null;
+  /**
+   * Set when this is not Epoch's score but a provisional one: fitted from the
+   * lab's own benchmark table (or hand-entered) for a new model nobody has
+   * scored yet (see provisional.ts)
+   */
+  provisional?: ProvisionalInfo | null;
 }
 
 /** ECI ≈ intercept + gpqa × GPQA + tau × τ², with accuracies as 0–1 fractions. */

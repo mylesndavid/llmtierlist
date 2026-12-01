@@ -15,9 +15,13 @@ import {
   formatSeconds,
   qualityBreakdown,
   DEFAULT_QUALITY_WEIGHTS,
+  USAGE_DAYS,
+  USAGE_NEW_LABEL,
+  USAGE_NEW_NOTE,
   type BenchmarkKey,
   type QualityWeights,
 } from "@/lib/value";
+import { provisionalLink, provisionalSummary, provisionalTitle } from "@/lib/provisionalText";
 import { estimateCostTitle } from "@/lib/estimates";
 import { eciTitle, estimatedEciTitle, type EciFit } from "@/lib/eci";
 import {
@@ -131,8 +135,34 @@ function Pinned({ show }: { show: boolean }) {
   ) : null;
 }
 
-/** The ECI behind Q: Epoch's own (CI in the tooltip) or estimated from GPQA and τ². */
+/** "provisional" badge for a model whose ECI comes from its lab's own benchmarks; links to the source. */
+export function ProvisionalBadge({ r }: { r: Row }) {
+  const info = r.model.eci?.provisional;
+  if (!info) return null;
+  return (
+    <a
+      href={provisionalLink(info)}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={provisionalSummary(r.model.vendor, info)}
+      className="rounded-sm border border-amber-400/60 px-1 py-px text-[10px] font-medium uppercase tracking-wide text-amber-300 hover:border-amber-300"
+    >
+      provisional
+    </a>
+  );
+}
+
+/** The ECI behind Q: Epoch's own (CI in the tooltip), provisional, or estimated from GPQA and τ². */
 function Eci({ r, fit }: { r: Row; fit: EciFit | null }) {
+  const info = r.model.eci?.provisional;
+  if (info) {
+    return (
+      <span className="cursor-help" title={provisionalTitle(r.model.vendor, r.eci, info)}>
+        {r.eci.toFixed(1)}
+        <sup className="ml-0.5 text-amber-300">prov.</sup>
+      </span>
+    );
+  }
   if (r.eciEstimated) {
     const title = estimatedEciTitle(r.eci, r.adjusted.gpqa_diamond, r.adjusted.tau_bench_verified_airline, fit);
     return (
@@ -204,6 +234,14 @@ function Cost({ r }: { r: Row }) {
 function Usage({ r }: { r: Row }) {
   const u = r.model.usage;
   const p = r.percentiles.usage;
+  if (r.model.usageExcludedNew) {
+    return (
+      <span className="cursor-help text-muted" title={`${USAGE_NEW_NOTE}.${u ? ` So far: ${formatTokenCount(u.tokens)} tokens (#${u.rank}).` : ""}`}>
+        new
+        <sup className="ml-0.5">not counted</sup>
+      </span>
+    );
+  }
   if (!u) {
     return (
       <Dash
@@ -299,6 +337,8 @@ export default function ValueTable({
   const anyQualityEstimated = rows.some((r) => r.tauEstimated || r.arenaEstimated);
   const anyCostEstimated = rows.some((r) => r.costEstimated);
   const anyEciEstimated = rows.some((r) => r.eciEstimated);
+  const anyProvisional = rows.some((r) => r.eciProvisional);
+  const anyUsageNew = showUsage && rows.some((r) => r.model.usageExcludedNew);
   const columns = COLUMNS.filter(
     (c) =>
       (c.key !== "usage" || showUsage) &&
@@ -434,6 +474,7 @@ export default function ValueTable({
                     ) : (
                       <span className="whitespace-nowrap">{r.model.name}</span>
                     )}
+                    <ProvisionalBadge r={r} />
                   </span>
                 </td>
                 <td className="px-2 py-1.5 text-right font-mono">{r.score.toFixed(1)}</td>
@@ -541,6 +582,24 @@ export default function ValueTable({
             {" "}
             <span className="font-mono">est.</span> on an ECI marks one estimated from OpenRouter&apos;s
             GPQA and τ² because Epoch has not scored the model; hover for the fit.
+          </>
+        )}
+        {anyProvisional && (
+          <>
+            {" "}
+            A <span className="text-amber-300">provisional</span> badge (and{" "}
+            <span className="font-mono">prov.</span> on the ECI) marks a new model neither Epoch nor
+            OpenRouter has scored yet: its ECI is estimated from its lab&apos;s own benchmark table
+            against the models it compares itself to, and is replaced as soon as Epoch or OpenRouter
+            score it. Hover the ECI for the rows used; the badge links to the source.
+          </>
+        )}
+        {anyUsageNew && (
+          <>
+            {" "}
+            Usage shown as <span className="font-mono">new</span> is {USAGE_NEW_LABEL}: a model
+            released less than {USAGE_DAYS} days ago is ranked on its other inputs until it has a
+            full week of usage.
           </>
         )}
         {anyQualityEstimated && (

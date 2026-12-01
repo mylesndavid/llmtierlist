@@ -12,6 +12,7 @@ import {
   isThin,
   qualityBreakdown,
   sampleLabel,
+  USAGE_NEW_LABEL,
   type BenchmarkKey,
   type ScoredModel,
   type ValueModel,
@@ -22,6 +23,7 @@ import ComparePicker from "@/components/ComparePicker";
 import StarRating from "@/components/StarRating";
 import CompareChart, { COMPARE_COLORS } from "@/components/CompareChart";
 import { TierBadge } from "@/components/ReleaseRow";
+import { provisionalLink, provisionalSummary } from "@/lib/provisionalText";
 import type { ModelWithStats } from "@/lib/types";
 
 // Rendered on request only: no generateStaticParams.
@@ -179,6 +181,21 @@ function Arena({ r, cls }: { r: Scored | null; cls: string }) {
 function Eci({ r, cls }: { r: Scored | null; cls: string }) {
   if (!r) return <Dash />;
   const e = r.model.eci;
+  if (e?.provisional) {
+    return (
+      <>
+        <span className={`font-mono ${cls}`}>
+          {r.eci.toFixed(1)}
+          <span className="text-amber-300"> provisional</span>
+        </span>
+        <span className="block text-[11px] font-normal text-muted">
+          <a href={provisionalLink(e.provisional)} target="_blank" rel="noopener noreferrer" className="underline hover:text-foreground">
+            {provisionalSummary(r.model.vendor, e.provisional)}
+          </a>
+        </span>
+      </>
+    );
+  }
   return (
     <>
       <span className={`font-mono ${cls}`}>
@@ -297,6 +314,11 @@ export default async function ComparePairPage({ params }: { params: Promise<{ pa
   const usage = (r: Scored | null) =>
     !showUsage || !r ? (
       <Dash />
+    ) : r.model.usageExcludedNew ? (
+      <>
+        <span className="text-muted">New</span>
+        <span className="block text-[11px] font-normal text-muted">{USAGE_NEW_LABEL}</span>
+      </>
     ) : r.model.usage ? (
       <>
         <span className="font-mono">{formatUsage(r.model.usage)}</span>

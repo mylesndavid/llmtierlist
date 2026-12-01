@@ -54,8 +54,18 @@ export default async function Home({
               <a href={ECI_URL} className="underline hover:text-foreground">
                 Epoch AI&apos;s Capabilities Index
               </a>
-              {value.ok && value.quality.estimatedEci > 0 && (
-                <> ({value.quality.estimatedEci} estimated from OpenRouter GPQA and τ²)</>
+              {value.ok && (value.quality.estimatedEci > 0 || value.quality.provisionalEci > 0) && (
+                <>
+                  {" "}(
+                  {[
+                    value.quality.estimatedEci > 0 && `${value.quality.estimatedEci} estimated from OpenRouter GPQA and τ²`,
+                    value.quality.provisionalEci > 0 &&
+                      `${value.quality.provisionalEci} provisional from labs' own benchmarks`,
+                  ]
+                    .filter(Boolean)
+                    .join("; ")}
+                  )
+                </>
               )}
               , OpenRouter τ²-bench
               {value.ok && value.arena.ok && (
