@@ -103,18 +103,18 @@ describe("buildVerdict", () => {
     expect(
       buildVerdict({ name: "Big", quality: 80.2, cost: 0.03 }, { name: "Small", quality: 77.4, cost: 0.01 })
     ).toBe(
-      "Small scores 3 points lower on quality (Epoch Capabilities Index percentile) than Big, at a third of the cost per task."
+      "Small scores 3 points lower on quality (usage, ECI and τ² percentiles) than Big, at a third of the cost per task."
     );
     expect(
       buildVerdict({ name: "A", quality: 70, cost: 0.02 }, { name: "B", quality: 69.6, cost: 0.04 })
-    ).toBe("A matches B on quality (Epoch Capabilities Index percentile), at half the cost per task.");
+    ).toBe("A matches B on quality (usage, ECI and τ² percentiles), at half the cost per task.");
     expect(
       buildVerdict({ name: "A", quality: 71, cost: 0.02 }, { name: "B", quality: 70, cost: 0.04 })
-    ).toBe("A scores 1 point higher on quality (Epoch Capabilities Index percentile) than B, at half the cost per task.");
+    ).toBe("A scores 1 point higher on quality (usage, ECI and τ² percentiles) than B, at half the cost per task.");
   });
   it("falls back to quality only when a cost is missing", () => {
     expect(buildVerdict({ name: "A", quality: 60, cost: null }, { name: "B", quality: 65, cost: 0.1 })).toBe(
-      "B scores 5 points higher on quality (Epoch Capabilities Index percentile) than A. Cost per task is not published for A."
+      "B scores 5 points higher on quality (usage, ECI and τ² percentiles) than A. Cost per task is not published for A."
     );
   });
 

@@ -125,12 +125,13 @@ export const SORT_VALUE: Record<SortKey, (r: ValueRow) => number | string | null
   quality: (r) => r.quality,
   eci: (r) => r.eci,
   gpqa: (r) => acc(r, "gpqa_diamond"),
-  tau: (r) => acc(r, "tau_bench_verified_airline"),
+  // τ² and Arena sort by the percentile Q uses, so estimated values sort among measured ones.
+  tau: (r) => r.percentiles.tau,
   cost: (r) => r.cost,
   time: (r) => r.timeS,
   usage: (r) => r.model.usage?.rank ?? null,
   sentiment: (r) => r.model.sentiment?.positivePct ?? null,
-  arena: (r) => r.model.arena ?? null,
+  arena: (r) => r.percentiles.arena,
   status: (r) => (r.frontier ? 0 : r.dominatedBy ? 1 : 2),
 };
 

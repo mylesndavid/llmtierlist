@@ -13,7 +13,10 @@ import {
   sampleLabel,
   formatPct,
   formatSeconds,
+  qualityBreakdown,
+  DEFAULT_QUALITY_WEIGHTS,
   type BenchmarkKey,
+  type QualityWeights,
 } from "@/lib/value";
 import { estimateCostTitle } from "@/lib/estimates";
 import { eciTitle, estimatedEciTitle, type EciFit } from "@/lib/eci";
@@ -49,19 +52,76 @@ const COLUMNS: Array<{ key: ColumnKey; label: string; title?: string; align?: "r
   {
     key: "quality",
     label: "Q",
-    title: "Quality: percentile rank by Epoch Capabilities Index, 0–100",
+    title: "Quality, 0–100: weighted mean of the Usage, ECI, τ² and Arena percentile ranks (hover a value for its mix)",
+    align: "right",
+  },
+  {
+    key: "usage",
+    label: "Usage (7d)",
+    title:
+      "Rank by tokens on OpenRouter over the last 7 days: what developers actually pay to run (revealed preference). Counts toward Q; outside the top list counts as lowest",
     align: "right",
   },
   { key: "eci", label: "ECI", title: "Epoch Capabilities Index (est. = estimated from GPQA and τ²)", align: "right" },
-  { key: "gpqa", label: "GPQA", align: "right" },
-  { key: "tau", label: "τ²", align: "right" },
+  {
+    key: "tau",
+    label: "τ²",
+    title: "OpenRouter τ²-bench airline accuracy; counts toward Q (est. = percentile estimated, no OpenRouter run)",
+    align: "right",
+  },
+  {
+    key: "arena",
+    label: "Arena",
+    title: "LMArena text rating from human votes; counts toward Q when its weight is above 0 (est. = percentile estimated, not rated)",
+    align: "right",
+  },
+  { key: "gpqa", label: "GPQA", title: "OpenRouter GPQA Diamond accuracy (information only)", align: "right" },
   { key: "cost", label: "Cost/task", align: "right" },
   { key: "time", label: "Time/task", align: "right" },
-  { key: "usage", label: "Usage (7d)", align: "right" },
   { key: "sentiment", label: "Sentiment", title: "Share of positive posts on X", align: "right" },
-  { key: "arena", label: "Arena", title: "LMArena text rating", align: "right" },
   { key: "status", label: "Status" },
 ];
+
+/** An estimated percentile: "p62" with an est. mark. */
+function EstimatedPct({ pct, title }: { pct: number | null; title: string }) {
+  if (pct == null) return <Dash title={title} />;
+  return (
+    <span className="cursor-help text-muted" title={title}>
+      p{Math.round(pct)}
+      <sup className="ml-0.5">est.</sup>
+    </span>
+  );
+}
+
+const ordinal = (n: number) => {
+  const r = Math.round(n);
+  const s = r % 100 >= 11 && r % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][r % 10] ?? "th");
+  return `${r}${s}`;
+};
+
+const estimatedNote = (what: string, pct: number | null) =>
+  pct == null
+    ? `No ${what}, and too few models to estimate it`
+    : `No ${what}. Estimated at the ${ordinal(pct)} percentile from this model's other capability percentiles (ECI, τ², Arena), by straight-line fits over the models that have both; counts toward Q as that`;
+
+function Tau({ r }: { r: Row }) {
+  if (r.tauEstimated || !r.model.metrics.tau_bench_verified_airline) {
+    return <EstimatedPct pct={r.percentiles.tau} title={estimatedNote("OpenRouter τ²-bench result", r.percentiles.tau)} />;
+  }
+  return <Accuracy r={r} k="tau_bench_verified_airline" />;
+}
+
+function Arena({ r }: { r: Row }) {
+  if (r.arena != null) {
+    const p = r.percentiles.arena;
+    return (
+      <span className="cursor-help" title={`LMArena text rating${p != null ? `, ${ordinal(p)} percentile among ranked models` : ""}`}>
+        {Math.round(r.arena)}
+      </span>
+    );
+  }
+  return <EstimatedPct pct={r.percentiles.arena} title={estimatedNote("LMArena rating", r.percentiles.arena)} />;
+}
 
 function Pinned({ show }: { show: boolean }) {
   return show ? (
@@ -104,9 +164,13 @@ function Accuracy({ r, k }: { r: Row; k: BenchmarkKey }) {
     );
   }
   const thin = isThin(m);
-  const title = r.eciEstimated
-    ? `${sampleLabel(m)}. Adjusted for sample size, as used for the ECI estimate: ${formatPct(r.adjusted[k] ?? m.accuracy)}`
-    : `${sampleLabel(m)}. Information only: quality comes from Epoch AI's ECI`;
+  const adjusted = formatPct(r.adjusted[k] ?? m.accuracy);
+  const title =
+    k === "tau_bench_verified_airline"
+      ? `${sampleLabel(m)}. Adjusted for sample size: ${adjusted}, the ${ordinal(r.percentiles.tau ?? 0)} percentile, which counts toward Q`
+      : r.eciEstimated
+        ? `${sampleLabel(m)}. Adjusted for sample size, as used for the ECI estimate: ${adjusted}`
+        : `${sampleLabel(m)}. Information only: not part of Q`;
   return (
     <span className="cursor-help" title={title}>
       {formatPct(m.accuracy)}
@@ -139,8 +203,24 @@ function Cost({ r }: { r: Row }) {
 
 function Usage({ r }: { r: Row }) {
   const u = r.model.usage;
-  if (!u) return <Dash title="Outside OpenRouter's published top list for the last 7 days" />;
-  return <span title={`${formatTokenCount(u.tokens)} tokens on OpenRouter in the last 7 days`}>{formatUsage(u)}</span>;
+  const p = r.percentiles.usage;
+  if (!u) {
+    return (
+      <Dash
+        title={`Outside OpenRouter's published top list for the last 7 days${p != null ? ", so it gets the lowest usage percentile in Q" : ""}`}
+      />
+    );
+  }
+  return (
+    <span
+      className="cursor-help"
+      title={`${formatTokenCount(u.tokens)} tokens on OpenRouter in the last 7 days (#${u.rank} in OpenRouter's top list)${
+        p != null ? `; ${ordinal(p)} percentile among ranked models, which counts toward Q` : ""
+      }. Usage is revealed preference: what developers actually pay to run`}
+    >
+      {formatUsage(u)}
+    </span>
+  );
 }
 
 function Sentiment({ r }: { r: Row }) {
@@ -196,9 +276,12 @@ export default function ValueTable({
   medianTimeS,
   showOpenWeights = false,
   eciFit = null,
+  qualityWeights = DEFAULT_QUALITY_WEIGHTS,
 }: {
   rows: Row[];
   showUsage: boolean;
+  /** the quality weights behind Q, for its tooltip */
+  qualityWeights?: QualityWeights;
   /** the GPQA + τ² → ECI fit, for the tooltips of estimated ECIs */
   eciFit?: EciFit | null;
   /** median time per task, for the "Fast" filter */
@@ -212,7 +295,8 @@ export default function ValueTable({
 
   // Optional columns appear once their data is wired in (field present on any row).
   const showSentiment = rows.some((r) => r.model.sentiment !== undefined);
-  const showArena = rows.some((r) => r.model.arena !== undefined);
+  const showArena = rows.some((r) => r.percentiles.arena != null);
+  const anyQualityEstimated = rows.some((r) => r.tauEstimated || r.arenaEstimated);
   const anyCostEstimated = rows.some((r) => r.costEstimated);
   const anyEciEstimated = rows.some((r) => r.eciEstimated);
   const columns = COLUMNS.filter(
@@ -353,15 +437,29 @@ export default function ValueTable({
                   </span>
                 </td>
                 <td className="px-2 py-1.5 text-right font-mono">{r.score.toFixed(1)}</td>
-                <td className="px-2 py-1.5 text-right font-mono">{r.quality.toFixed(1)}</td>
+                <td className="px-2 py-1.5 text-right font-mono">
+                  <span className="cursor-help" title={qualityBreakdown(r, qualityWeights)}>
+                    {r.quality.toFixed(1)}
+                  </span>
+                </td>
+                {showUsage && (
+                  <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
+                    <Usage r={r} />
+                  </td>
+                )}
                 <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
                   <Eci r={r} fit={eciFit} />
                 </td>
                 <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
-                  <Accuracy r={r} k="gpqa_diamond" />
+                  <Tau r={r} />
                 </td>
+                {showArena && (
+                  <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
+                    <Arena r={r} />
+                  </td>
+                )}
                 <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
-                  <Accuracy r={r} k="tau_bench_verified_airline" />
+                  <Accuracy r={r} k="gpqa_diamond" />
                 </td>
                 <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
                   <Cost r={r} />
@@ -369,19 +467,9 @@ export default function ValueTable({
                 <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
                   {r.costEstimated ? <Dash title="Not measured: OpenRouter has not benchmarked this model yet" /> : formatSeconds(r.timeS)}
                 </td>
-                {showUsage && (
-                  <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
-                    <Usage r={r} />
-                  </td>
-                )}
                 {showSentiment && (
                   <td className="px-2 py-1.5 text-right font-mono">
                     <Sentiment r={r} />
-                  </td>
-                )}
-                {showArena && (
-                  <td className="px-2 py-1.5 text-right font-mono">
-                    {r.model.arena != null ? Math.round(r.model.arena) : <Dash title="Not rated on Arena" />}
                   </td>
                 )}
                 <td className="px-2 py-1.5 text-xs">
@@ -444,26 +532,34 @@ export default function ValueTable({
       )}
 
       <p className="text-xs text-muted">
-        Q ranks models by Epoch AI&apos;s Capabilities Index (ECI); hover an ECI for Epoch&apos;s
+        Q is a weighted mean of percentile ranks
+        {showUsage ? " of usage, ECI, τ²" : " of ECI, τ²"}
+        {showArena ? " and Arena" : ""}; hover a Q for its mix and an ECI for Epoch&apos;s
         interval.
         {anyEciEstimated && (
           <>
             {" "}
-            <span className="font-mono">est.</span> marks an ECI estimated from OpenRouter&apos;s GPQA
-            and τ² because Epoch has not scored the model; hover for the fit.
+            <span className="font-mono">est.</span> on an ECI marks one estimated from OpenRouter&apos;s
+            GPQA and τ² because Epoch has not scored the model; hover for the fit.
+          </>
+        )}
+        {anyQualityEstimated && (
+          <>
+            {" "}
+            <span className="font-mono">pN est.</span> under τ² or Arena marks a missing result whose
+            percentile is estimated from the model&apos;s other capability percentiles.
           </>
         )}{" "}
-        GPQA and τ² are OpenRouter&apos;s raw results, shown for information; with cost and time per
-        task they come from OpenRouter&apos;s benchmark runs. * No default-routing run for that
-        benchmark; the figure is an average over the providers OpenRouter pinned, weighted by
-        questions. † Thin sample: the 95% interval is wider than ±5 points. Before an ECI is
-        estimated, results from few tasks are pulled toward the benchmark average (as if that average
-        had {SHRINK_TASKS} more tasks). A dash means there is no value.
+        GPQA is OpenRouter&apos;s raw result, shown for information. * No default-routing run for
+        that benchmark; the figure is an average over the providers OpenRouter pinned, weighted by
+        questions. † Thin sample: the 95% interval is wider than ±5 points. Before τ² is ranked or an
+        ECI is estimated, results from few tasks are pulled toward the benchmark average (as if that
+        average had {SHRINK_TASKS} more tasks). A dash means there is no value.
         {anyCostEstimated && (
           <>
             {" "}
             A cost shown with ~ is estimated from list prices for a model OpenRouter has not
-            benchmarked yet; it has no GPQA, τ² or time.
+            benchmarked yet; it has no GPQA or time, and its cost never earns a below-median bonus.
           </>
         )}
       </p>

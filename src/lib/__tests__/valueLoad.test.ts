@@ -102,7 +102,7 @@ describe("loadValueData", () => {
     // quality is Epoch's ECI; the model without one is not ranked
     expect(v.byId.get(first.id)!.eci).toBe(150);
     expect(v.byId.has(bench[bench.length - 1].id)).toBe(false);
-    expect(v.quality).toEqual({ withEci: bench.length - 1, estimatedEci: 0, fit: null });
+    expect(v.quality).toMatchObject({ withEci: bench.length - 1, estimatedEci: 0, fit: null });
   });
 
   it("reports the ranking unavailable without the Epoch Capabilities Index", async () => {

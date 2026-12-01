@@ -8,18 +8,25 @@ import ValueTable from "./ValueTable";
 import {
   BENCHMARKS,
   DEFAULT_PRESET,
+  DEFAULT_QUALITY_WEIGHTS,
+  MIN_IMPUTE_FIT,
   PRESETS,
+  QUALITY_INPUTS,
+  QUALITY_WEIGHT_MAX,
   SHRINK_TASKS,
   USAGE_DAYS,
   formatCost,
   formatSeconds,
   presetByKey,
+  type QualityInput,
+  type QualityWeights,
   type ScoredModel,
   scoreModels,
   type PresetKey,
   type ValueModel,
 } from "@/lib/value";
 import { ECI_URL, eciFitDroppedNote, eciFitFormula } from "@/lib/eci";
+import { ARENA_DATASET_URL } from "@/lib/arena";
 import type { Model } from "@/lib/types";
 
 /** TierBoard/ModelChip want a catalog Model; fill what the chip shows and null the rest. */
@@ -57,18 +64,26 @@ function Slider({
   max,
   step,
   onChange,
+  note,
+  title,
 }: {
   label: string;
   value: number;
   max: number;
   step: number;
   onChange: (v: number) => void;
+  /** shown after the value, e.g. the input's share of Q */
+  note?: string;
+  title?: string;
 }) {
   return (
-    <label className="block text-xs text-muted">
-      <span className="flex justify-between">
+    <label className="block text-xs text-muted" title={title}>
+      <span className="flex justify-between gap-2">
         <span>{label}</span>
-        <span className="font-mono text-foreground">{value}</span>
+        <span className="font-mono text-foreground">
+          {value}
+          {note && <span className="ml-1 text-muted">{note}</span>}
+        </span>
       </span>
       <input
         type="range"
@@ -99,11 +114,12 @@ export default function ValueTierList({
   const [preset, setPreset] = useState<PresetKey | null>(start.key);
   const [costWeight, setCostWeight] = useState<number>(start.costWeight);
   const [timeWeight, setTimeWeight] = useState<number>(start.timeWeight);
+  const [qualityWeights, setQualityWeights] = useState<QualityWeights>({ ...DEFAULT_QUALITY_WEIGHTS });
   const [view, setView] = useState<"table" | "tiers">("table");
 
   const result = useMemo(
-    () => scoreModels(models, { costWeight, timeWeight }),
-    [models, costWeight, timeWeight]
+    () => scoreModels(models, { costWeight, timeWeight, quality: qualityWeights }),
+    [models, costWeight, timeWeight, qualityWeights]
   );
 
   const placements = useMemo(() => {
@@ -129,6 +145,7 @@ export default function ValueTierList({
     setPreset(key);
     setCostWeight(p.costWeight);
     setTimeWeight(p.timeWeight);
+    setQualityWeights({ ...DEFAULT_QUALITY_WEIGHTS });
     syncUrl(key);
   }
 
@@ -147,6 +164,23 @@ export default function ValueTierList({
   const measuredCount = result.models.length - costEstimatedCount;
   const estimatedEciCount = result.models.filter((r) => r.eciEstimated).length;
   const realEciCount = result.models.length - estimatedEciCount;
+  const arenaRated = result.models.filter((r) => r.arena != null).length;
+  const arenaEstimated = result.models.filter((r) => r.arenaEstimated).length;
+  const tauMeasured = result.models.filter((r) => r.model.metrics.tau_bench_verified_airline != null).length;
+  const tauEstimated = result.models.filter((r) => r.tauEstimated).length;
+  const inUsageList = result.models.filter((r) => r.model.usage != null).length;
+
+  // Inputs Q can use: usage only when it loaded, Arena only when it loaded.
+  const available = new Set<QualityInput>(result.qualityAvailable);
+  const sliders = QUALITY_INPUTS.filter((q) => available.has(q.key));
+  const used = result.qualityWeights;
+  const usedTotal = sliders.reduce((s, q) => s + used[q.key], 0);
+  const share = (k: QualityInput) => (usedTotal > 0 && available.has(k) ? Math.round((used[k] / usedTotal) * 100) : 0);
+  const allQualityZero = sliders.every((q) => qualityWeights[q.key] === 0);
+  const mix = sliders
+    .filter((q) => used[q.key] > 0)
+    .map((q) => `${q.label} ${share(q.key)}%`)
+    .join(" · ");
 
   const segBtn = (on: boolean) =>
     `rounded-sm px-3 py-1.5 text-sm ${
@@ -180,9 +214,31 @@ export default function ValueTierList({
           <summary className="cursor-pointer select-none px-3 py-2 text-sm text-muted hover:text-foreground">
             Customize weights
           </summary>
-          <div className="grid gap-4 border-t border-edge p-3 sm:grid-cols-2">
-            <Slider label="Cost weight" value={costWeight} max={15} step={1} onChange={custom(setCostWeight)} />
-            <Slider label="Time weight" value={timeWeight} max={15} step={1} onChange={custom(setTimeWeight)} />
+          <div className="space-y-3 border-t border-edge p-3">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Slider label="Cost weight" value={costWeight} max={15} step={1} onChange={custom(setCostWeight)} />
+              <Slider label="Time weight" value={timeWeight} max={15} step={1} onChange={custom(setTimeWeight)} />
+            </div>
+            <div>
+              <p className="mb-2 text-xs text-muted">
+                Quality mix: {mix}
+                {allQualityZero && " (all weights are 0, so the inputs count equally)"}
+              </p>
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                {sliders.map((q) => (
+                  <Slider
+                    key={q.key}
+                    label={`${q.label} weight`}
+                    title={q.title}
+                    value={qualityWeights[q.key]}
+                    note={`${share(q.key)}%`}
+                    max={QUALITY_WEIGHT_MAX}
+                    step={1}
+                    onChange={custom((v: number) => setQualityWeights((w) => ({ ...w, [q.key]: v })))}
+                  />
+                ))}
+              </div>
+            </div>
           </div>
         </details>
       </section>
@@ -237,6 +293,7 @@ export default function ValueTierList({
             medianTimeS={result.medianTimeS}
             showOpenWeights={showOpenWeights}
             eciFit={fit}
+            qualityWeights={result.qualityWeights}
           />
         </div>
         {view === "tiers" && (
@@ -252,18 +309,75 @@ export default function ValueTierList({
         </summary>
         <div className="space-y-2 border-t border-edge p-3">
           <p>
-            Quality (Q) comes from the{" "}
-            <a href={ECI_URL} className="underline hover:text-foreground">
-              Epoch Capabilities Index
-            </a>{" "}
-            (ECI), Epoch AI&apos;s single capability score combining dozens of benchmarks, including
-            reasoning, maths, coding and agentic tasks. Q is the model&apos;s percentile rank by ECI
-            among the {result.models.length} ranked models, 0 to 100: the best gets 100, the worst 0.
+            Quality (Q) is a weighted mean of up to four percentile ranks among the{" "}
+            {result.models.length} ranked models, each 0 to 100 (the best gets 100, the worst 0):
           </p>
+          <ul className="list-disc space-y-1 pl-5">
+            {available.has("usage") && (
+              <li>
+                <span className="text-foreground">Usage</span> (weight {used.usage}): tokens on
+                OpenRouter over the last {USAGE_DAYS} days. This is revealed preference: what developers
+                actually pay to run, which catches what benchmarks miss (models people find frustrating
+                in real work), so it is weighted most. Variants such as :free and :batch count toward
+                their model. Models outside OpenRouter&apos;s published top list ({result.models.length -
+                inUsageList} of them) get the lowest usage rank; that is real information, so it is
+                never estimated. It favours established models: a model released this week has not
+                had time to build usage, and a cheap model gets more calls per dollar.
+              </li>
+            )}
+            <li>
+              <span className="text-foreground">ECI</span> (weight {used.eci}): the{" "}
+              <a href={ECI_URL} className="underline hover:text-foreground">
+                Epoch Capabilities Index
+              </a>
+              , Epoch AI&apos;s single capability score combining dozens of benchmarks (reasoning,
+              maths, coding, agentic tasks). Epoch measures models at their highest reasoning setting,
+              while cost and time here come from OpenRouter&apos;s default runs, so ECI alone flatters
+              models that need a lot of reasoning to do well.
+            </li>
+            <li>
+              <span className="text-foreground">τ²</span> (weight {used.tau}): OpenRouter&apos;s own
+              τ²-bench airline accuracy, an agentic customer-service task run at the same default
+              settings as the cost and time ({tauMeasured} models; adjusted for sample size, below).
+            </li>
+            {available.has("arena") && (
+              <li>
+                <span className="text-foreground">Arena</span> (weight {used.arena}):{" "}
+                <a href={ARENA_DATASET_URL} className="underline hover:text-foreground">
+                  LMArena
+                </a>{" "}
+                text rating from blind human votes ({arenaRated} models rated; the best of a
+                model&apos;s modes). Human preference rewards style as well as substance, so it starts
+                at weight 0; raise it under Customize weights.
+              </li>
+            )}
+          </ul>
+          <p>
+            Only the ratios of the weights matter; the default {QUALITY_INPUTS.filter((q) => available.has(q.key))
+              .map((q) => `${q.label} ${DEFAULT_QUALITY_WEIGHTS[q.key]}`)
+              .join(", ")}{" "}
+            is the same in every preset. With every quality weight at 0 the inputs count equally.
+          </p>
+          {(tauEstimated > 0 || arenaEstimated > 0) && (
+            <p>
+              Missing inputs are estimated, never left blank:{" "}
+              {[
+                tauEstimated > 0 && `${tauEstimated} models have no OpenRouter τ² result (OpenRouter has not run them)`,
+                arenaEstimated > 0 && `${arenaEstimated} are not rated on LMArena`,
+              ]
+                .filter(Boolean)
+                .join(" and ")}
+              . For those, the missing percentile is predicted from each capability percentile the
+              model does have (ECI, τ², Arena; not usage) with a straight-line fit between the two
+              columns over the models that have both (at least {MIN_IMPUTE_FIT}), and the predictions
+              are averaged and kept within 0 to 100. Estimated values are marked est. Leaving a
+              missing input out instead would let a model skip its weakest test.
+            </p>
+          )}
           {estimatedEciCount > 0 && fit && (
             <p>
-              Epoch has scored {realEciCount} of them. For the other {estimatedEciCount}, the ECI is
-              estimated (marked est.) from OpenRouter&apos;s{" "}
+              Epoch has scored {realEciCount} of the ranked models. For the other {estimatedEciCount},
+              the ECI is estimated (marked est.) from OpenRouter&apos;s{" "}
               {BENCHMARKS.map((b) => b.label).join(" and ")} results with a least-squares fit over the{" "}
               {fit.n} models that have all three: <span className="font-mono">{eciFitFormula(fit)}</span>{" "}
               (accuracies as fractions), R² {fit.r2.toFixed(2)}, typical miss ±{fit.rmse.toFixed(1)} ECI
@@ -287,7 +401,10 @@ export default function ValueTierList({
               points; cost shown with ~). Their cost per task is the same lab&apos;s most recent
               benchmarked model&apos;s cost, scaled by the difference in list price (or
               OpenRouter&apos;s median tokens per task at the model&apos;s prices when the lab has
-              none); time per task is unknown. They do not move the medians.
+              none); time per task is unknown. They do not move the medians. An estimated cost can
+              only cost points: a model whose estimate is below the median gets no bonus for it,
+              because list prices say nothing about how many tokens the model really spends on a
+              task, and an estimate that flatters a model should not lift it over measured ones.
             </p>
           )}
           <p className="font-mono text-foreground">
@@ -297,15 +414,16 @@ export default function ValueTierList({
           <p>
             So each doubling of cost above the median takes {costWeight} points off, and each
             doubling of time takes {timeWeight}. Being cheaper or faster than the median adds the
-            same amount. If a model has no cost or time data, that term is left out.
+            same amount, except for an estimated cost (see above). If a model has no cost or time
+            data, that term is left out.
           </p>
           <p>
             Tiers split the ranking by percentile: S is the top 10%, A to 30%, B to 55%, C to 80%, D
             to 95%, F the rest. Models with equal scores share a tier.
           </p>
           <p>
-            Before an ECI is estimated, OpenRouter accuracies from few tasks are pulled toward the
-            benchmark average, so a lucky small sample can&apos;t inflate it. Each accuracy is
+            Before τ² is ranked or an ECI is estimated, OpenRouter accuracies from few tasks are
+            pulled toward the benchmark average, so a lucky small sample can&apos;t inflate them. Each accuracy is
             blended with the benchmark&apos;s average as if that average had been measured on{" "}
             {SHRINK_TASKS} more tasks, so a result from 50 tasks moves two thirds of the way to the
             average and one from 2,000 tasks barely moves. Results whose 95% interval is wider than
@@ -313,9 +431,9 @@ export default function ValueTierList({
           </p>
           {showUsage && (
             <p>
-              Usage is total tokens on OpenRouter over the last {USAGE_DAYS} days, ranked against
-              every model in OpenRouter&apos;s daily top list. Variants such as :free count toward
-              their model. It is shown for context and does not affect the score.
+              The Usage column shows the model&apos;s rank by total tokens on OpenRouter over the last{" "}
+              {USAGE_DAYS} days against every model in OpenRouter&apos;s daily top list (not only the
+              ranked ones) and the token count.
             </p>
           )}
         </div>

@@ -3,7 +3,7 @@ import type { ScoredModel, ValueModel } from "./value";
 /** The fields a verdict is built from. Taken straight from a scored row. */
 export interface VerdictSide {
   name: string;
-  quality: number; // Q, 0–100: percentile rank by Epoch Capabilities Index
+  quality: number; // Q, 0–100: weighted mean of usage, ECI, τ² and Arena percentiles
   cost: number | null; // USD per task
 }
 
@@ -34,12 +34,12 @@ function points(n: number): string {
 }
 
 /** How Q is defined, named once in each verdict. */
-export const QUALITY_BASIS = "Epoch Capabilities Index percentile";
+export const QUALITY_BASIS = "usage, ECI and τ² percentiles";
 
 /**
  * One plain sentence comparing two models on quality and cost per task.
  * The cheaper model is the subject; with no usable cost, the higher-quality
- * one is. Quality gaps are whole Q points (percentile points of the ECI).
+ * one is. Quality gaps are whole Q points (percentile points).
  */
 export function buildVerdict(a: VerdictSide, b: VerdictSide): string {
   const haveCost = a.cost != null && b.cost != null && a.cost > 0 && b.cost > 0;

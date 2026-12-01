@@ -51,8 +51,10 @@ export default async function NewModelsPage({
           <Link href="/" className="underline hover:text-foreground">
             value tier list
           </Link>
-          : Q ranks Epoch AI&apos;s Capabilities Index, cost and time come from OpenRouter&apos;s
-          benchmark runs. est. marks a model whose quality or cost is estimated; hover it for which.
+          : Q combines percentile ranks of OpenRouter usage, Epoch AI&apos;s Capabilities Index and
+          τ²-bench, so brand-new models start low on usage; cost and time come from OpenRouter&apos;s
+          benchmark runs. est. marks a model whose quality or cost is partly estimated; hover it for
+          which.
         </p>
       </div>
 
