@@ -108,6 +108,33 @@ export interface BenchModel {
   vendor: string;
   vendorSlug: string;
   metrics: Partial<Record<BenchmarkKey, BenchMetric>>;
+  /**
+   * Set when OpenRouter has not benchmarked the model and its numbers are
+   * estimated (see estimates.ts): GPQA from Epoch AI, mapped onto OpenRouter's
+   * scale, and cost per task from list prices. Absent for OpenRouter results.
+   */
+  estimate?: ModelEstimate;
+}
+
+/** How an estimated model's cost per task was derived. */
+export type CostBasis =
+  /** scaled from the same lab's most recent OpenRouter-benchmarked model by list price */
+  | { kind: "reference"; referenceId: string; referenceName: string; mix: "reference" | "median" }
+  /** OpenRouter-wide median tokens per task at the model's list prices (no reference from the lab) */
+  | { kind: "median" };
+
+export interface ModelEstimate {
+  source: "epoch";
+  /** Epoch AI's own GPQA Diamond score, 0–1, before the mapping onto OpenRouter's scale */
+  epochGpqa: number;
+  /** Epoch's model version string, e.g. "gpt-6.2-sol_max" */
+  epochVersion: string | null;
+  /** date Epoch ran it, YYYY-MM-DD */
+  epochDate: string | null;
+  /** estimated USD per task; null when the catalog has no price, so it cannot be compared on cost */
+  cost: number | null;
+  /** null when cost is null */
+  costBasis: CostBasis | null;
 }
 
 export const AUTO_ROUTING = "auto-routing";
@@ -271,8 +298,8 @@ export function presetWeights(key: PresetKey): Weights {
 
 export interface ScoredModel<M extends BenchModel = BenchModel> {
   model: M;
-  /** percentile rank per benchmark, 0–100 */
-  percentiles: Record<BenchmarkKey, number>;
+  /** percentile rank per benchmark, 0–100; only the benchmarks the model has results on */
+  percentiles: Partial<Record<BenchmarkKey, number>>;
   quality: number; // Q, 0–100
   cost: number | null; // geometric mean USD per task
   timeS: number | null; // geometric mean seconds per task
@@ -285,7 +312,9 @@ export interface ScoredModel<M extends BenchModel = BenchModel> {
   /** best model that beats this one on quality and cost, if any */
   dominatedBy: M | null;
   /** accuracy after shrinkage toward the benchmark mean; what percentiles rank */
-  adjusted: Record<BenchmarkKey, number>;
+  adjusted: Partial<Record<BenchmarkKey, number>>;
+  /** numbers are estimates (model.estimate is set), not OpenRouter results */
+  estimated: boolean;
   /** benchmarks whose result is thin (display only) */
   thin: BenchmarkKey[];
   tier: Tier;
@@ -303,6 +332,12 @@ export function isEligible(m: BenchModel): boolean {
   return BENCHMARK_KEYS.every((k) => m.metrics[k] != null);
 }
 
+/** OpenRouter results on every benchmark, or an estimate with at least one benchmark. */
+export function isScorable(m: BenchModel): boolean {
+  if (m.estimate) return BENCHMARK_KEYS.some((k) => m.metrics[k] != null);
+  return isEligible(m);
+}
+
 /** Q as the weighted mean of per-benchmark percentiles; equal weights if all are zero. */
 export function qualityOf(
   percentiles: Record<BenchmarkKey, number>,
@@ -316,6 +351,32 @@ export function qualityOf(
     sum += w * percentiles[k];
   }
   return sum;
+}
+
+/**
+ * Q over the benchmarks a model has results on: the user's weights (equal when
+ * all are zero, as in qualityOf) renormalized over the available benchmarks.
+ * Null when every available benchmark has weight zero, so the weighting says
+ * nothing about the model. With every benchmark present this is qualityOf.
+ */
+export function qualityOfAvailable(
+  percentiles: Partial<Record<BenchmarkKey, number>>,
+  weights: Record<BenchmarkKey, number>
+): number | null {
+  const present = BENCHMARK_KEYS.filter((k) => percentiles[k] != null);
+  if (present.length === BENCHMARK_KEYS.length) {
+    return qualityOf(percentiles as Record<BenchmarkKey, number>, weights);
+  }
+  let total = 0;
+  for (const k of BENCHMARK_KEYS) total += Math.max(0, weights[k] ?? 0);
+  const eff = (k: BenchmarkKey) => (total > 0 ? Math.max(0, weights[k] ?? 0) : 1);
+  let w = 0;
+  let sum = 0;
+  for (const k of present) {
+    w += eff(k);
+    sum += eff(k) * percentiles[k]!;
+  }
+  return w > 0 ? sum / w : null;
 }
 
 /** Score = Q − costWeight·log2(C / median C) − timeWeight·log2(T / median T). A missing term counts as 0. */
@@ -372,43 +433,76 @@ export function findDominators<T>(
   });
 }
 
-/** Score every eligible model and bucket them into tiers. */
+/**
+ * Score every eligible model and bucket them into tiers. Estimated models
+ * (model.estimate) are ranked alongside OpenRouter's: each benchmark's
+ * percentiles cover every model with a result on it, while the shrinkage mean
+ * and the median cost and time come from OpenRouter's results alone, so
+ * estimates do not move the yardsticks. An estimated model's Q uses only the
+ * benchmarks it has (see qualityOfAvailable); one whose available benchmarks
+ * all have weight zero is left out of that weighting.
+ */
 export function scoreModels<M extends BenchModel>(models: M[], weights: Weights): ScoreResult<M> {
-  const eligible = models.filter(isEligible);
+  const eligible = models.filter(isScorable);
 
   // Shrink each accuracy toward its benchmark's task-weighted mean, then rank.
-  const adjustedByBench = new Map<BenchmarkKey, number[]>();
-  const percentilesByBench = new Map<BenchmarkKey, number[]>();
+  const adjustedByBench = new Map<BenchmarkKey, Array<number | undefined>>();
+  const percentilesByBench = new Map<BenchmarkKey, Array<number | undefined>>();
   for (const k of BENCHMARK_KEYS) {
-    const ms = eligible.map((m) => m.metrics[k]!);
-    const mean = benchmarkMean(ms);
+    const idx = eligible.flatMap((m, i) => (m.metrics[k] ? [i] : []));
+    const ms = idx.map((i) => eligible[i].metrics[k]!);
+    const measured = idx.filter((i) => !eligible[i].estimate).map((i) => eligible[i].metrics[k]!);
+    const mean = benchmarkMean(measured.length > 0 ? measured : ms);
     const adjusted = ms.map((m) => shrinkAccuracy(m.accuracy, m.tasks, mean));
-    adjustedByBench.set(k, adjusted);
-    percentilesByBench.set(k, percentileRanks(adjusted));
+    const ranks = percentileRanks(adjusted);
+    const adj: Array<number | undefined> = new Array(eligible.length).fill(undefined);
+    const pct: Array<number | undefined> = new Array(eligible.length).fill(undefined);
+    idx.forEach((i, j) => {
+      adj[i] = adjusted[j];
+      pct[i] = ranks[j];
+    });
+    adjustedByBench.set(k, adj);
+    percentilesByBench.set(k, pct);
   }
 
-  const base = eligible.map((model, i) => {
-    const percentiles = Object.fromEntries(
-      BENCHMARK_KEYS.map((k) => [k, percentilesByBench.get(k)![i]])
-    ) as Record<BenchmarkKey, number>;
-    const adjusted = Object.fromEntries(
-      BENCHMARK_KEYS.map((k) => [k, adjustedByBench.get(k)![i]])
-    ) as Record<BenchmarkKey, number>;
+  const pick = (byBench: Map<BenchmarkKey, Array<number | undefined>>, i: number) => {
+    const out: Partial<Record<BenchmarkKey, number>> = {};
+    for (const k of BENCHMARK_KEYS) {
+      const v = byBench.get(k)![i];
+      if (v != null) out[k] = v;
+    }
+    return out;
+  };
+
+  const base = eligible.flatMap((model, i) => {
+    const percentiles = pick(percentilesByBench, i);
+    const adjusted = pick(adjustedByBench, i);
+    const quality = qualityOfAvailable(percentiles, weights.benchmarkWeights);
+    if (quality == null) return [];
+    if (model.estimate) {
+      return [
+        { model, adjusted, percentiles, quality, cost: model.estimate.cost, timeS: null, tokens: null },
+      ];
+    }
     const ms = BENCHMARK_KEYS.map((k) => model.metrics[k]!);
     const durations = ms.map((m) => (m.durationMs == null ? null : m.durationMs / 1000));
-    return {
-      model,
-      adjusted,
-      percentiles,
-      quality: qualityOf(percentiles, weights.benchmarkWeights),
-      cost: geometricMean(ms.map((m) => m.cost)),
-      timeS: geometricMean(durations),
-      tokens: geometricMean(ms.map((m) => m.outputTokens)),
-    };
+    return [
+      {
+        model,
+        adjusted,
+        percentiles,
+        quality,
+        cost: geometricMean(ms.map((m) => m.cost)),
+        timeS: geometricMean(durations),
+        tokens: geometricMean(ms.map((m) => m.outputTokens)),
+      },
+    ];
   });
 
-  const medianCost = median(base.flatMap((b) => (b.cost == null ? [] : [b.cost])));
-  const medianTimeS = median(base.flatMap((b) => (b.timeS == null ? [] : [b.timeS])));
+  const measuredBase = base.filter((b) => !b.model.estimate);
+  const yardstick = measuredBase.length > 0 ? measuredBase : base;
+  const medianCost = median(yardstick.flatMap((b) => (b.cost == null ? [] : [b.cost])));
+  const medianTimeS = median(yardstick.flatMap((b) => (b.timeS == null ? [] : [b.timeS])));
 
   const dominators = findDominators(base, (b) => b.quality, (b) => b.cost);
 
@@ -427,7 +521,8 @@ export function scoreModels<M extends BenchModel>(models: M[], weights: Weights)
     missingTime: b.timeS == null,
     frontier: b.cost != null && dominators[i] == null,
     dominatedBy: dominators[i]?.model ?? null,
-    thin: BENCHMARK_KEYS.filter((k) => isThin(b.model.metrics[k]!)),
+    thin: BENCHMARK_KEYS.filter((k) => b.model.metrics[k] != null && isThin(b.model.metrics[k]!)),
+    estimated: b.model.estimate != null,
     tier: "F" as Tier,
     rank: 0,
   }));

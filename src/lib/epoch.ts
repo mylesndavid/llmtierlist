@@ -398,6 +398,18 @@ export function parseEpochScores(json: unknown): EpochScore[] {
   }
 }
 
+/** Epoch's id for GPQA Diamond, as stored in epoch_scores. */
+export const EPOCH_GPQA = "GPQA diamond";
+
+/** A model's stored Epoch GPQA Diamond result, if any. */
+export function epochGpqaOf(
+  scores: EpochScore[]
+): { score: number; version: string | null; date: string | null } | null {
+  const s = scores.find((x) => x.benchmark === EPOCH_GPQA && x.kind === "fraction");
+  if (!s || !Number.isFinite(s.score) || s.score < 0 || s.score > 1) return null;
+  return { score: s.score, version: s.version ?? null, date: s.date ?? null };
+}
+
 /** Files the loader needs out of the archive. */
 export function wantedEpochFile(name: string): boolean {
   return (
