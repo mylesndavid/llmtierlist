@@ -3,7 +3,8 @@
 // /api/value.json (the same loaders and scoring the pages use, so `q` is the
 // composite quality: weighted percentiles of OpenRouter usage, Epoch
 // Capabilities Index, τ²-bench and LMArena) and upserts into the D1
-// value_snapshots table. Runs daily from GitHub Actions.
+// value_snapshots table. Runs every 6 hours from GitHub Actions; each run
+// overwrites that snapshot day's rows.
 //
 // Method changes show as steps in the stored history, not as real moves:
 // q switched to the ECI percentile when PR #6 shipped, and to the

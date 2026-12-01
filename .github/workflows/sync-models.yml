@@ -2,7 +2,10 @@ name: Sync model catalog
 
 on:
   schedule:
-    - cron: "17 6 * * *" # daily, 06:17 UTC
+    # Every 6 hours (00:17, 06:17, 12:17, 18:17 UTC). GitHub starts scheduled
+    # runs late (8-13 h seen) and sometimes skips one; more runs keep new
+    # models and their provisional scores from waiting a day.
+    - cron: "17 */6 * * *"
   workflow_dispatch:
 
 jobs:
@@ -34,7 +37,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
-      - name: Store Epoch AI scores (ECI for the value ranking, benchmarks for model pages)
+      - name: Store Epoch AI scores (ECI for the value ranking, benchmarks for model pages) and provisional ECIs for new models
         if: always()
         run: node scripts/sync-epoch.mjs
         env:
