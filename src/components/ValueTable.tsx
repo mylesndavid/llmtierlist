@@ -15,6 +15,7 @@ import {
   formatSeconds,
   type BenchmarkKey,
 } from "@/lib/value";
+import { estimateCostTitle } from "@/lib/estimates";
 import {
   CHEAP_COST,
   DEFAULT_SORT,
@@ -63,11 +64,32 @@ function Pinned({ show }: { show: boolean }) {
   ) : null;
 }
 
+/** GPQA for a model OpenRouter has not benchmarked: Epoch AI's score mapped onto OpenRouter's scale. */
+function EstimatedAccuracy({ r, k }: { r: Row; k: BenchmarkKey }) {
+  const m = r.model.metrics[k]!;
+  const e = r.model.estimate!;
+  const run = [e.epochVersion, e.epochDate].filter(Boolean).join(", ");
+  const title =
+    `Epoch AI, adjusted to OpenRouter's scale. Epoch AI's own result: ${formatPct(e.epochGpqa)}` +
+    `${run ? ` (${run})` : ""}. OpenRouter has not benchmarked this model yet.` +
+    ` Adjusted for ranking: ${formatPct(r.adjusted[k] ?? m.accuracy)}`;
+  return (
+    <span className="cursor-help" title={title}>
+      {formatPct(m.accuracy)}
+      <sup className="ml-0.5 text-muted">est.</sup>
+    </span>
+  );
+}
+
 /** Raw accuracy, with the sample and the adjusted value used for ranking in the tooltip. */
 function Accuracy({ r, k }: { r: Row; k: BenchmarkKey }) {
-  const m = r.model.metrics[k]!;
+  const m = r.model.metrics[k];
+  if (!m) {
+    return <Dash title="OpenRouter has not run this benchmark on this model, and no independent result is available" />;
+  }
+  if (r.estimated) return <EstimatedAccuracy r={r} k={k} />;
   const thin = isThin(m);
-  const title = `${sampleLabel(m)}. Adjusted for ranking: ${formatPct(r.adjusted[k])}`;
+  const title = `${sampleLabel(m)}. Adjusted for ranking: ${formatPct(r.adjusted[k] ?? m.accuracy)}`;
   return (
     <span className="cursor-help" title={title}>
       {formatPct(m.accuracy)}
@@ -86,6 +108,17 @@ const Dash = ({ title }: { title?: string }) => (
     —
   </span>
 );
+
+function Cost({ r }: { r: Row }) {
+  const e = r.model.estimate;
+  if (!e) return <>{formatCost(r.cost)}</>;
+  if (r.cost == null) return <Dash title={estimateCostTitle(e)} />;
+  return (
+    <span className="cursor-help" title={estimateCostTitle(e)}>
+      ~{formatCost(r.cost)}
+    </span>
+  );
+}
 
 function Usage({ r }: { r: Row }) {
   const u = r.model.usage;
@@ -160,6 +193,7 @@ export default function ValueTable({
   // Optional columns appear once their data is wired in (field present on any row).
   const showSentiment = rows.some((r) => r.model.sentiment !== undefined);
   const showArena = rows.some((r) => r.model.arena !== undefined);
+  const anyEstimated = rows.some((r) => r.estimated);
   const columns = COLUMNS.filter(
     (c) =>
       (c.key !== "usage" || showUsage) &&
@@ -305,8 +339,12 @@ export default function ValueTable({
                 <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
                   <Accuracy r={r} k="tau_bench_verified_airline" />
                 </td>
-                <td className="px-2 py-1.5 text-right font-mono">{formatCost(r.cost)}</td>
-                <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">{formatSeconds(r.timeS)}</td>
+                <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
+                  <Cost r={r} />
+                </td>
+                <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
+                  {r.estimated ? <Dash title="Not measured: OpenRouter has not benchmarked this model yet" /> : formatSeconds(r.timeS)}
+                </td>
                 {showUsage && (
                   <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
                     <Usage r={r} />
@@ -387,6 +425,14 @@ export default function ValueTable({
         Accuracy shown is the raw result; hover for runs, tasks and the adjusted value used for
         ranking. Scores from few tasks are pulled toward the benchmark average before ranking, so a lucky small sample can&apos;t top the list. (Each result is blended with the benchmark
         average as if that average had {SHRINK_TASKS} more tasks.) A dash means the dataset has no value.
+        {anyEstimated && (
+          <>
+            {" "}
+            <span className="font-mono">est.</span> marks a model OpenRouter has not benchmarked yet: its GPQA
+            is Epoch AI&apos;s result adjusted to OpenRouter&apos;s scale, it has no τ² result, and its cost
+            (shown as ~) is estimated from list prices.
+          </>
+        )}
       </p>
     </div>
   );

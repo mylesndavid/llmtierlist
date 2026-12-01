@@ -121,6 +121,16 @@ function Modalities({ m }: { m: ModelWithStats }) {
 function Accuracy({ r, k, cls }: { r: Scored | null; k: BenchmarkKey; cls: string }) {
   const m = r?.model.metrics[k];
   if (!m) return <Dash />;
+  if (r?.model.estimate) {
+    return (
+      <>
+        <span className={`font-mono ${cls}`}>
+          {formatPct(m.accuracy)} <span className="text-muted">est.</span>
+        </span>
+        <span className="block text-[11px] font-normal text-muted">Epoch AI, adjusted to OpenRouter&apos;s scale</span>
+      </>
+    );
+  }
   return (
     <>
       <span className={`font-mono ${cls}`}>
@@ -313,8 +323,8 @@ export default async function ComparePairPage({ params }: { params: Promise<{ pa
         />
         <Row
           label="Cost / task"
-          a={va ? <span className={`font-mono ${cA}`}>{formatCost(va.cost)}</span> : <Dash />}
-          b={vb ? <span className={`font-mono ${cB}`}>{formatCost(vb.cost)}</span> : <Dash />}
+          a={va ? <span className={`font-mono ${cA}`}>{va.estimated && va.cost != null ? "~" : ""}{formatCost(va.cost)}</span> : <Dash />}
+          b={vb ? <span className={`font-mono ${cB}`}>{vb.estimated && vb.cost != null ? "~" : ""}{formatCost(vb.cost)}</span> : <Dash />}
         />
         <Row
           label="Time / task"

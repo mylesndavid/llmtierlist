@@ -45,6 +45,11 @@ export default async function NewThisWeek({ limit = 8, value }: { limit?: number
                   <>
                     <TierBadge tier={e.value.tier} />
                     <span className="font-mono">Value {e.value.score.toFixed(1)}</span>
+                    {e.value.estimated && (
+                      <span title="Estimated from Epoch AI's GPQA Diamond and list prices; OpenRouter has not benchmarked it yet">
+                        est.
+                      </span>
+                    )}
                   </>
                 ) : (
                   "Not benchmarked yet"

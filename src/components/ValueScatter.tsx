@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { placeLabels } from "@/lib/scatterLabels";
+import { estimateCostTitle } from "@/lib/estimates";
 import {
   formatCost,
   formatUsage,
@@ -119,6 +120,7 @@ export default function ValueScatter({
   if (points.length === 0) return null;
 
   const activeRow = points.find((r) => r.model.id === active) ?? null;
+  const anyEstimated = points.some((r) => r.estimated);
   // draw dominated first so frontier points sit on top
   const ordered = [...points].sort((a, b) => Number(a.frontier) - Number(b.frontier));
 
@@ -146,6 +148,22 @@ export default function ValueScatter({
           </svg>
           Dominated
         </span>
+        {anyEstimated && (
+          <span className="flex items-center gap-1.5">
+            <svg width="10" height="10" aria-hidden>
+              <circle
+                cx="5"
+                cy="5"
+                r="3.5"
+                fill="var(--surface)"
+                stroke="var(--foreground)"
+                strokeWidth="1.5"
+                strokeDasharray="2 1.5"
+              />
+            </svg>
+            Estimated (not yet benchmarked by OpenRouter)
+          </span>
+        )}
         <span className="ml-auto hidden sm:inline">Hover for details, click to open the model</span>
       </div>
       <div
@@ -258,7 +276,7 @@ export default function ValueScatter({
                 data-point
                 tabIndex={0}
                 role={r.model.slug ? "link" : "button"}
-                aria-label={`${r.model.name}: quality ${r.quality.toFixed(1)}, ${formatCost(r.cost)} per task${r.frontier ? ", frontier" : ""}`}
+                aria-label={`${r.model.name}: quality ${r.quality.toFixed(1)}, ${r.estimated ? "about " : ""}${formatCost(r.cost)} per task${r.frontier ? ", frontier" : ""}${r.estimated ? ", estimated" : ""}`}
                 onMouseEnter={() => setActive(r.model.id)}
                 onFocus={() => setActive(r.model.id)}
                 onBlur={() => setActive((a) => (a === r.model.id ? null : a))}
@@ -277,15 +295,29 @@ export default function ValueScatter({
               >
                 {/* larger invisible hit target */}
                 <circle cx={cx} cy={cy} r="11" fill="transparent" />
-                <circle
-                  cx={cx}
-                  cy={cy}
-                  r={isActive ? 6 : r.frontier ? 4.5 : 3.5}
-                  fill={r.frontier ? "var(--foreground)" : "var(--muted)"}
-                  fillOpacity={r.frontier || isActive ? 1 : 0.4}
-                  stroke={isActive ? "var(--foreground)" : "var(--surface)"}
-                  strokeWidth="2"
-                />
+                {r.estimated ? (
+                  // Estimated: hollow, dashed outline
+                  <circle
+                    data-estimated
+                    cx={cx}
+                    cy={cy}
+                    r={isActive ? 6 : 4.5}
+                    fill="var(--surface)"
+                    stroke={r.frontier || isActive ? "var(--foreground)" : "var(--muted)"}
+                    strokeWidth="1.5"
+                    strokeDasharray="2 1.5"
+                  />
+                ) : (
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={isActive ? 6 : r.frontier ? 4.5 : 3.5}
+                    fill={r.frontier ? "var(--foreground)" : "var(--muted)"}
+                    fillOpacity={r.frontier || isActive ? 1 : 0.4}
+                    stroke={isActive ? "var(--foreground)" : "var(--surface)"}
+                    strokeWidth="2"
+                  />
+                )}
               </g>
             );
           })}
@@ -312,16 +344,28 @@ export default function ValueScatter({
               <dd className="text-right font-mono text-foreground">{activeRow.score.toFixed(1)}</dd>
               <dt>GPQA</dt>
               <dd className="text-right font-mono text-foreground">
-                {formatPct(activeRow.model.metrics.gpqa_diamond!.accuracy)}
-                {isThin(activeRow.model.metrics.gpqa_diamond!) && " †"}
+                {activeRow.model.metrics.gpqa_diamond
+                  ? formatPct(activeRow.model.metrics.gpqa_diamond.accuracy)
+                  : "—"}
+                {activeRow.estimated
+                  ? " est."
+                  : activeRow.model.metrics.gpqa_diamond && isThin(activeRow.model.metrics.gpqa_diamond) && " †"}
               </dd>
               <dt>τ²-bench</dt>
               <dd className="text-right font-mono text-foreground">
-                {formatPct(activeRow.model.metrics.tau_bench_verified_airline!.accuracy)}
-                {isThin(activeRow.model.metrics.tau_bench_verified_airline!) && " †"}
+                {activeRow.model.metrics.tau_bench_verified_airline
+                  ? formatPct(activeRow.model.metrics.tau_bench_verified_airline.accuracy)
+                  : "—"}
+                {!activeRow.estimated &&
+                  activeRow.model.metrics.tau_bench_verified_airline &&
+                  isThin(activeRow.model.metrics.tau_bench_verified_airline) &&
+                  " †"}
               </dd>
               <dt>Cost/task</dt>
-              <dd className="text-right font-mono text-foreground">{formatCost(activeRow.cost)}</dd>
+              <dd className="text-right font-mono text-foreground">
+                {activeRow.estimated && activeRow.cost != null ? "~" : ""}
+                {formatCost(activeRow.cost)}
+              </dd>
               <dt>Time/task</dt>
               <dd className="text-right font-mono text-foreground">{formatSeconds(activeRow.timeS)}</dd>
               <dt>Tokens/task</dt>
@@ -335,12 +379,20 @@ export default function ValueScatter({
                 </>
               )}
             </dl>
-            {activeRow.thin.map((k) => (
-              <p key={k} className="mt-1 text-muted">
-                † Thin {k === "gpqa_diamond" ? "GPQA" : "τ²"} sample: {sampleLabel(activeRow.model.metrics[k]!)}.
-                Ranked as {formatPct(activeRow.adjusted[k])}.
+            {!activeRow.estimated &&
+              activeRow.thin.map((k) => (
+                <p key={k} className="mt-1 text-muted">
+                  † Thin {k === "gpqa_diamond" ? "GPQA" : "τ²"} sample: {sampleLabel(activeRow.model.metrics[k]!)}.
+                  Ranked as {formatPct(activeRow.adjusted[k] ?? activeRow.model.metrics[k]!.accuracy)}.
+                </p>
+              ))}
+            {activeRow.model.estimate && (
+              <p className="mt-1 text-muted">
+                Estimated: not yet benchmarked by OpenRouter. GPQA is Epoch AI&apos;s{" "}
+                {formatPct(activeRow.model.estimate.epochGpqa)}, adjusted to OpenRouter&apos;s scale; no τ²
+                result, so Q uses GPQA only. {estimateCostTitle(activeRow.model.estimate)}.
               </p>
-            ))}
+            )}
             <p className="mt-1 text-muted">
               {activeRow.frontier
                 ? "Frontier"

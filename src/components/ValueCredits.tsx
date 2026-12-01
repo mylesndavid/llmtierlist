@@ -3,8 +3,17 @@ import type { BenchmarkLoad, UsageLoad } from "@/lib/valueData";
 
 const CC_BY = "https://creativecommons.org/licenses/by/4.0/";
 
-/** CC BY attribution for the OpenRouter benchmark and rankings datasets. */
-export default function ValueCredits({ bench, usage }: { bench: BenchmarkLoad; usage: UsageLoad }) {
+/** CC BY attribution for the OpenRouter benchmark and rankings datasets, and Epoch AI when estimates are shown. */
+export default function ValueCredits({
+  bench,
+  usage,
+  epoch = false,
+}: {
+  bench: BenchmarkLoad;
+  usage: UsageLoad;
+  /** estimated models use Epoch AI's GPQA Diamond results */
+  epoch?: boolean;
+}) {
   return (
     <p className="text-xs text-muted">
       Benchmark data:{" "}
@@ -36,6 +45,19 @@ export default function ValueCredits({ bench, usage }: { bench: BenchmarkLoad; u
             CC BY 4.0
           </a>
           , snapshot {usage.snapshotDate}.
+        </>
+      )}
+      {epoch && (
+        <>
+          {" "}Estimates for models OpenRouter has not benchmarked:{" "}
+          <a href="https://epoch.ai/benchmarks/gpqa-diamond" className="underline hover:text-foreground">
+            GPQA Diamond results by Epoch AI (epoch.ai)
+          </a>
+          ,{" "}
+          <a href={CC_BY} className="underline hover:text-foreground">
+            CC BY 4.0
+          </a>
+          , adjusted to OpenRouter&apos;s scale.
         </>
       )}
     </p>

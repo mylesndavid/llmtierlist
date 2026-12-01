@@ -36,6 +36,8 @@ export default async function Home({
   // the response so a later view has the column.
   if (table && !table.arenaCached) after(() => loadArena());
   const models = table?.models ?? [];
+  const estimated = value.ok ? value.estimates.count : 0;
+  const lastRun = value.ok && value.lastRunAt ? new Date(value.lastRunAt) : null;
 
   return (
     <div className="space-y-6">
@@ -55,6 +57,23 @@ export default async function Home({
                 OpenRouter
               </a>{" "}
               benchmarks · {models.length} models
+              {lastRun && (
+                <>
+                  {" "}· OpenRouter last ran benchmarks{" "}
+                  <time dateTime={value.ok ? value.lastRunAt! : undefined}>
+                    {lastRun.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" })}
+                  </time>
+                </>
+              )}
+              {estimated > 0 && (
+                <>
+                  {lastRun ? "; " : " · "}
+                  {estimated} newer {estimated === 1 ? "model" : "models"} estimated from{" "}
+                  <a href="https://epoch.ai/benchmarks" className="underline hover:text-foreground">
+                    Epoch AI
+                  </a>
+                </>
+              )}
             </>
           ) : (
             <>From OpenRouter benchmarks</>
@@ -68,6 +87,7 @@ export default async function Home({
           initialPreset={initialPreset}
           showUsage={value.showUsage}
           showOpenWeights={value.showOpenWeights}
+          calibration={value.estimates.calibration}
         />
       ) : (
         <div role="status" className="rounded-sm border border-edge bg-surface p-6 text-sm">
@@ -91,7 +111,7 @@ export default async function Home({
         <NewThisWeek value={value} />
       </Suspense>
 
-      <ValueCredits bench={bench} usage={usageLoad} />
+      <ValueCredits bench={bench} usage={usageLoad} epoch={estimated > 0} />
     </div>
   );
 }
