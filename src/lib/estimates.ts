@@ -120,15 +120,39 @@ export function medianMix(ctx: CostContext): { inputShare: number; input: number
 }
 
 /**
- * The same lab's most recent benchmarked model with a cost and list prices:
- * latest catalog release date, then id. Null when the lab has none.
+ * A reference whose tokens per task, solved from its measured cost at its
+ * list prices, are more than this many times OpenRouter's median is not used:
+ * its cost does not match its prices (the price changed since the run, or
+ * the run was billed differently), so scaling it by price would mislead. Seen:
+ * a 2024 model whose cost implied 14.8M input tokens per task, which put a
+ * new model at about $15 per task.
  */
-export function referenceModel(vendorSlug: string, ctx: CostContext): BenchModel | null {
+export const MAX_REFERENCE_MIX_RATIO = 20;
+
+/** The reference's solved token mix is far outside OpenRouter's median (see MAX_REFERENCE_MIX_RATIO). */
+function implausibleMix(m: BenchModel, prices: PriceRef, mix: ReturnType<typeof medianMix>): boolean {
+  if (!mix) return false;
+  const own = tokenMixOf(m, prices);
+  if (!own) return false;
+  return own.input > MAX_REFERENCE_MIX_RATIO * mix.input || own.output > MAX_REFERENCE_MIX_RATIO * mix.output;
+}
+
+/**
+ * The same lab's most recent benchmarked model with a cost and list prices
+ * (and, given the median mix, a plausible token mix): latest catalog release
+ * date, then id. Null when the lab has none.
+ */
+export function referenceModel(
+  vendorSlug: string,
+  ctx: CostContext,
+  mix: ReturnType<typeof medianMix> = null
+): BenchModel | null {
   let best: { m: BenchModel; date: string } | null = null;
   for (const m of ctx.measured) {
     if (vendorOf(m.id) !== vendorSlug) continue;
     const p = ctx.prices.get(m.id);
     if (!hasPrices(p) || !p.release_date || measuredCost(m) == null) continue;
+    if (implausibleMix(m, p, mix)) continue;
     if (!best || p.release_date > best.date || (p.release_date === best.date && m.id > best.m.id)) {
       best = { m, date: p.release_date };
     }
@@ -150,7 +174,7 @@ export function estimateCost(
   mix: ReturnType<typeof medianMix> = medianMix(ctx)
 ): CostEstimate {
   if (!hasPrices(target)) return { cost: null, basis: null };
-  const ref = referenceModel(vendorOf(target.id), ctx);
+  const ref = referenceModel(vendorOf(target.id), ctx, mix);
   if (ref) {
     const refPrices = ctx.prices.get(ref.id)! as PriceRef & { price_in: number; price_out: number };
     const refCost = measuredCost(ref)!;

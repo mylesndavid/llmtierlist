@@ -132,9 +132,16 @@ export interface BenchModel {
   /**
    * Set when OpenRouter has not benchmarked the model (see estimates.ts): it
    * has no GPQA, τ² or time per task, and its cost per task is estimated from
-   * list prices. Such a model is ranked only with an Epoch ECI.
+   * list prices. Such a model is ranked only with an Epoch ECI (or a
+   * provisional one, see provisional.ts).
    */
   estimate?: ModelEstimate;
+  /**
+   * Released less than USAGE_DAYS days before the usage snapshot: it has not
+   * had a full week to build usage, so usage is left out of its Q (the other
+   * weights are renormalized) and it is left out of the usage ranking.
+   */
+  usageExcludedNew?: boolean;
 }
 
 /** How an estimated model's cost per task was derived. */
@@ -471,6 +478,12 @@ export interface ScoredModel<M extends BenchModel = BenchModel> {
   /** ECI estimated from OpenRouter's GPQA and τ² because Epoch has not scored the model */
   eciEstimated: boolean;
   /**
+   * ECI is provisional: fitted from the lab's own benchmark table (or entered
+   * by hand) for a new model neither Epoch nor OpenRouter has scored yet
+   * (model.eci.provisional holds the source and the rows used)
+   */
+  eciProvisional: boolean;
+  /**
    * Q, 0–100: weighted mean of the percentile ranks in `percentiles` among
    * the ranked models (see compositeQuality)
    */
@@ -651,11 +664,13 @@ export function scoreModels<M extends BenchModel>(models: M[], weights: Weights)
   );
 
   const withEci = withAdjusted.flatMap(({ model, adjusted }) => {
-    if (model.eci) return [{ model, adjusted, eci: model.eci.value, eciEstimated: false }];
+    if (model.eci) {
+      return [{ model, adjusted, eci: model.eci.value, eciEstimated: false, eciProvisional: !!model.eci.provisional }];
+    }
     const g = adjusted.gpqa_diamond;
     const t = adjusted.tau_bench_verified_airline;
     if (!eciFit || g == null || t == null) return [];
-    return [{ model, adjusted, eci: predictEci(eciFit, g, t), eciEstimated: true }];
+    return [{ model, adjusted, eci: predictEci(eciFit, g, t), eciEstimated: true, eciProvisional: false }];
   });
 
   // Quality inputs as percentile ranks among the models that have them.
@@ -668,13 +683,18 @@ export function scoreModels<M extends BenchModel>(models: M[], weights: Weights)
   };
   const finite = (v: number | null | undefined) => (v != null && Number.isFinite(v) ? v : null);
   // Usage: a model outside the top list counts as the lowest. Unavailable (no model has any): left out.
+  // A model out less than a week has had no time to build usage: left out of the usage ranking and its Q.
   const usageKnown = withEci.some((b) => b.model.usage != null);
   const raw: Record<QualityInput, Array<number | null>> = {
     eci: withEci.map((b) => b.eci),
     tau: withEci.map((b) => b.adjusted.tau_bench_verified_airline ?? null),
     arena: withEci.map((b) => finite(b.model.arena)),
     usage: withEci.map((b) =>
-      usageKnown ? (b.model.usage && b.model.usage.tokens > 0 ? Math.log10(b.model.usage.tokens) : -Infinity) : null
+      usageKnown && !b.model.usageExcludedNew
+        ? b.model.usage && b.model.usage.tokens > 0
+          ? Math.log10(b.model.usage.tokens)
+          : -Infinity
+        : null
     ),
   };
   const observed = Object.fromEntries(QUALITY_KEYS.map((k) => [k, ranksOf(raw[k])])) as Record<
@@ -778,19 +798,24 @@ export function isInputEstimated(
  * Usage 86 × 3, ECI 95 × 1, τ² 34 × 1 (Arena 44 est., weight 0)".
  */
 export function qualityBreakdown(
-  r: Pick<ScoredModel, "quality" | "percentiles" | "arenaEstimated" | "tauEstimated" | "eciEstimated">,
+  r: Pick<ScoredModel, "quality" | "percentiles" | "arenaEstimated" | "tauEstimated" | "eciEstimated"> & {
+    eciProvisional?: boolean;
+    model?: Pick<BenchModel, "usageExcludedNew">;
+  },
   weights: QualityWeights
 ): string {
   const cell = (k: QualityInput) => {
     const v = r.percentiles[k];
-    return `${qualityLabel(k)} ${v == null ? "—" : Math.round(v)}${isInputEstimated(r, k) ? " est." : ""}`;
+    const mark = k === "eci" && r.eciProvisional ? " provisional" : isInputEstimated(r, k) ? " est." : "";
+    return `${qualityLabel(k)} ${v == null ? "—" : Math.round(v)}${mark}`;
   };
   const used = QUALITY_KEYS.filter((k) => weights[k] > 0 && r.percentiles[k] != null);
   const unused = QUALITY_KEYS.filter((k) => !used.includes(k) && r.percentiles[k] != null);
   return (
     `Q ${r.quality.toFixed(1)} = weighted mean of percentile ranks: ` +
     used.map((k) => `${cell(k)} × ${weights[k]}`).join(", ") +
-    (unused.length ? ` (not counted: ${unused.map(cell).join(", ")})` : "")
+    (unused.length ? ` (not counted: ${unused.map(cell).join(", ")})` : "") +
+    (r.model?.usageExcludedNew && weights.usage > 0 ? `. ${USAGE_NEW_NOTE}` : "")
   );
 }
 
@@ -827,6 +852,23 @@ export interface UsageStat {
 }
 
 export const USAGE_DAYS = 7;
+
+/** Shown wherever a new model's usage is left out of Q. */
+export const USAGE_NEW_LABEL = "usage not counted yet (new)";
+export const USAGE_NEW_NOTE =
+  `Usage not counted yet: released less than ${USAGE_DAYS} days ago, so Q uses its other inputs until it has a week of usage`;
+
+/**
+ * Released less than `days` days before `anchorDay` (the usage snapshot date,
+ * YYYY-MM-DD): too new to have a full window of usage. False without a date.
+ */
+export function isNewRelease(releaseDate: string | null | undefined, anchorDay: string | null, days = USAGE_DAYS): boolean {
+  if (!releaseDate || !anchorDay) return false;
+  const r = Date.parse(`${releaseDate.slice(0, 10)}T00:00:00Z`);
+  const a = Date.parse(`${anchorDay.slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(r) || !Number.isFinite(a)) return false;
+  return (a - r) / 86_400_000 < days;
+}
 
 /** Rows from the latest `days` dates, without the aggregate "other" row or malformed rows. */
 export function latestUsageRows(rows: UsageRow[], days = USAGE_DAYS): UsageRow[] {

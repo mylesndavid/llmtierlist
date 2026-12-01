@@ -67,7 +67,7 @@ describe("loadValueData", () => {
     resetCatalogMemoryCache();
     getCatalog.mockReset();
     getEci.mockReset();
-    getEci.mockResolvedValue({ ok: true, byId: eciById, source: "d1" });
+    getEci.mockResolvedValue({ ok: true, byId: eciById, provisional: {}, source: "d1" });
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
   afterEach(() => {

@@ -26,6 +26,8 @@ export async function loadNewReleases(days = 30, now = new Date(), value?: Value
         costEstimated: r.costEstimated,
         eciEstimated: r.eciEstimated,
         tauEstimated: r.tauEstimated,
+        eciProvisional: r.eciProvisional,
+        usageExcludedNew: r.model.usageExcludedNew ?? false,
       });
     }
   }
