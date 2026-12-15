@@ -107,6 +107,7 @@ export default async function Home({
       {value.ok ? (
         <ValueTierList
           models={models}
+          unscored={value.unscored}
           initialPreset={initialPreset}
           showUsage={value.showUsage}
           showOpenWeights={value.showOpenWeights}

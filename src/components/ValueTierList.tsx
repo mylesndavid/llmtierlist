@@ -5,6 +5,7 @@ import TierBoard from "./TierBoard";
 import FullscreenBoard from "./FullscreenBoard";
 import ValueScatter from "./ValueScatter";
 import ValueTable from "./ValueTable";
+import type { UnscoredModel } from "@/lib/valueRows";
 import {
   BENCHMARKS,
   DEFAULT_PRESET,
@@ -101,11 +102,14 @@ function Slider({
 
 export default function ValueTierList({
   models,
+  unscored = [],
   initialPreset,
   showUsage,
   showOpenWeights = false,
 }: {
   models: ValueModel[];
+  /** recent models with no score yet: table rows only, never in the chart or tiers */
+  unscored?: UnscoredModel[];
   initialPreset: PresetKey;
   showUsage: boolean;
   /** license data was available, so the open-weights filter can work */
@@ -122,6 +126,10 @@ export default function ValueTierList({
     () => scoreModels(models, { costWeight, timeWeight, quality: qualityWeights }),
     [models, costWeight, timeWeight, qualityWeights]
   );
+  const unscoredRows = useMemo(() => {
+    const ranked = new Set(result.models.map((r) => r.model.id));
+    return unscored.filter((u) => !ranked.has(u.id));
+  }, [result.models, unscored]);
 
   const placements = useMemo(() => {
     const map = new Map<string, Model[]>();
@@ -294,6 +302,7 @@ export default function ValueTierList({
         <div hidden={view !== "table"}>
           <ValueTable
             rows={result.models}
+            unscored={unscoredRows}
             showUsage={showUsage}
             medianTimeS={result.medianTimeS}
             showOpenWeights={showOpenWeights}

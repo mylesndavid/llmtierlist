@@ -1,5 +1,6 @@
 import { DEFAULT_TIERS } from "./types";
 import type { BenchmarkKey, ScoredModel, ValueModel } from "./value";
+import type { UnscoredModel } from "./valueRows";
 
 /**
  * Pure helpers for the all-models table on the home page: filtering,
@@ -94,21 +95,47 @@ export function filterRows<R extends ValueRow>(
   });
 }
 
+/**
+ * Apply the table filters to unscored new models. Search, lab and open
+ * weights apply; the cost, speed and frontier chips need numbers these models
+ * do not have yet, so any of them hides them.
+ */
+export function filterUnscored(rows: UnscoredModel[], f: TableFilters): UnscoredModel[] {
+  if (f.cheap || f.fast || f.frontierOnly) return [];
+  return rows.filter((u) => {
+    if (!matchesQuery(u, f.query)) return false;
+    if (f.openWeights && u.openWeights !== true) return false;
+    if (f.lab && u.vendorSlug !== f.lab) return false;
+    return true;
+  });
+}
+
+/** A table line: a ranked model, or an unscored new one (always after the ranked ones). */
+export type TableLine = { kind: "scored"; row: ValueRow } | { kind: "unscored"; model: UnscoredModel };
+
+/** Sorted ranked rows, then the unscored new models in their own order (newest first). */
+export function tableLines(sorted: ValueRow[], unscored: UnscoredModel[]): TableLine[] {
+  return [
+    ...sorted.map((row) => ({ kind: "scored" as const, row })),
+    ...unscored.map((model) => ({ kind: "unscored" as const, model })),
+  ];
+}
+
 export interface LabOption {
   slug: string;
   name: string;
   count: number;
 }
 
-/** Labs present in the rows, most models first, then by name. */
-export function labOptions(rows: ValueRow[]): LabOption[] {
+/** Labs present in the rows (and unscored new models), most models first, then by name. */
+export function labOptions(rows: ValueRow[], unscored: UnscoredModel[] = []): LabOption[] {
   const by = new Map<string, LabOption>();
-  for (const r of rows) {
-    const slug = r.model.vendorSlug;
+  for (const m of [...rows.map((r) => r.model), ...unscored]) {
+    const slug = m.vendorSlug;
     if (!slug) continue;
     const cur = by.get(slug);
     if (cur) cur.count++;
-    else by.set(slug, { slug, name: r.model.vendor || slug, count: 1 });
+    else by.set(slug, { slug, name: m.vendor || slug, count: 1 });
   }
   return [...by.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 }

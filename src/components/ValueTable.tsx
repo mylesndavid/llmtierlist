@@ -24,18 +24,22 @@ import {
 import { provisionalLink, provisionalSummary, provisionalTitle } from "@/lib/provisionalText";
 import { estimateCostTitle } from "@/lib/estimates";
 import { eciTitle, estimatedEciTitle, type EciFit } from "@/lib/eci";
+import { formatPrice } from "@/lib/tiers";
+import { UNSCORED_NEW_DAYS, type UnscoredModel } from "@/lib/valueRows";
 import {
   CHEAP_COST,
   DEFAULT_SORT,
   EMPTY_FILTERS,
   PAGE_SIZE,
   filterRows,
+  filterUnscored,
   hasActiveFilters,
   labOptions,
   nextSort,
   pageList,
   paginate,
   sortRows,
+  tableLines,
   type SortKey,
   type SortState,
   type TableFilters,
@@ -283,6 +287,38 @@ function Status({ r, byId }: { r: Row; byId: Map<string, Row> }) {
   );
 }
 
+function fmtDay(day: string) {
+  return new Date(`${day}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+}
+
+/** A recent model with no score yet: name, then one cell with its release date and price. */
+function UnscoredRow({ u, span }: { u: UnscoredModel; span: number }) {
+  const price =
+    u.priceIn == null && u.priceOut == null ? "no price listed" : `${formatPrice(u.priceIn)} / ${formatPrice(u.priceOut)} per 1M tokens`;
+  return (
+    <tr className="border-t border-edge text-muted hover:bg-surface">
+      <td className="px-2 py-1.5 text-right font-mono">—</td>
+      <td className="px-2 py-1.5" />
+      <td className="px-2 py-1.5">
+        <span className="flex items-center gap-2">
+          <VendorLogo vendorSlug={u.vendorSlug} className="h-4 w-4 shrink-0" />
+          {u.slug ? (
+            <Link href={`/models/${u.slug}`} className="whitespace-nowrap text-foreground hover:underline">
+              {u.name}
+            </Link>
+          ) : (
+            <span className="whitespace-nowrap text-foreground">{u.name}</span>
+          )}
+        </span>
+      </td>
+      <td colSpan={span} className="whitespace-nowrap px-2 py-1.5 text-xs">
+        <span className="font-medium">Not scored yet</span> · released{" "}
+        <time dateTime={u.releaseDate}>{fmtDay(u.releaseDate)}</time> · {price}
+      </td>
+    </tr>
+  );
+}
+
 function Chip({
   on,
   onClick,
@@ -310,6 +346,7 @@ function Chip({
 
 export default function ValueTable({
   rows,
+  unscored = [],
   showUsage,
   medianTimeS,
   showOpenWeights = false,
@@ -317,6 +354,8 @@ export default function ValueTable({
   qualityWeights = DEFAULT_QUALITY_WEIGHTS,
 }: {
   rows: Row[];
+  /** recent models with no score yet, listed after the ranked rows */
+  unscored?: UnscoredModel[];
   showUsage: boolean;
   /** the quality weights behind Q, for its tooltip */
   qualityWeights?: QualityWeights;
@@ -347,10 +386,11 @@ export default function ValueTable({
   );
 
   const byId = useMemo(() => new Map(rows.map((r) => [r.model.id, r])), [rows]);
-  const labs = useMemo(() => labOptions(rows), [rows]);
+  const labs = useMemo(() => labOptions(rows, unscored), [rows, unscored]);
   const filtered = useMemo(() => filterRows(rows, filters, medianTimeS), [rows, filters, medianTimeS]);
   const sorted = useMemo(() => sortRows(filtered, sort), [filtered, sort]);
-  const view = paginate(sorted, page, PAGE_SIZE);
+  const lines = useMemo(() => tableLines(sorted, filterUnscored(unscored, filters)), [sorted, unscored, filters]);
+  const view = paginate(lines, page, PAGE_SIZE);
 
   function update(patch: Partial<TableFilters>) {
     setFilters((f) => ({ ...f, ...patch }));
@@ -452,72 +492,78 @@ export default function ValueTable({
             </tr>
           </thead>
           <tbody>
-            {view.items.map((r) => (
-              <tr key={r.model.id} className="border-t border-edge hover:bg-surface">
-                <td className="px-2 py-1.5 text-right font-mono text-muted">{r.rank}</td>
-                <td className="px-2 py-1.5">
-                  <span
-                    className="inline-block w-6 rounded-sm text-center text-xs font-bold text-black"
-                    style={{ backgroundColor: TIER_COLOR.get(r.tier) }}
-                    aria-label={`Tier ${r.tier}`}
-                  >
-                    {r.tier}
-                  </span>
-                </td>
-                <td className="px-2 py-1.5">
-                  <span className="flex items-center gap-2">
-                    <VendorLogo vendorSlug={r.model.vendorSlug} className="h-4 w-4 shrink-0" />
-                    {r.model.slug ? (
-                      <Link href={`/models/${r.model.slug}`} className="whitespace-nowrap hover:underline">
-                        {r.model.name}
-                      </Link>
-                    ) : (
-                      <span className="whitespace-nowrap">{r.model.name}</span>
-                    )}
-                    <ProvisionalBadge r={r} />
-                  </span>
-                </td>
-                <td className="px-2 py-1.5 text-right font-mono">{r.score.toFixed(1)}</td>
-                <td className="px-2 py-1.5 text-right font-mono">
-                  <span className="cursor-help" title={qualityBreakdown(r, qualityWeights)}>
-                    {r.quality.toFixed(1)}
-                  </span>
-                </td>
-                {showUsage && (
-                  <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
-                    <Usage r={r} />
+            {view.items.map((line) => {
+              if (line.kind === "unscored") {
+                return <UnscoredRow key={line.model.id} u={line.model} span={columns.length - 3} />;
+              }
+              const r = line.row;
+              return (
+                <tr key={r.model.id} className="border-t border-edge hover:bg-surface">
+                  <td className="px-2 py-1.5 text-right font-mono text-muted">{r.rank}</td>
+                  <td className="px-2 py-1.5">
+                    <span
+                      className="inline-block w-6 rounded-sm text-center text-xs font-bold text-black"
+                      style={{ backgroundColor: TIER_COLOR.get(r.tier) }}
+                      aria-label={`Tier ${r.tier}`}
+                    >
+                      {r.tier}
+                    </span>
                   </td>
-                )}
-                <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
-                  <Eci r={r} fit={eciFit} />
-                </td>
-                <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
-                  <Tau r={r} />
-                </td>
-                {showArena && (
-                  <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
-                    <Arena r={r} />
+                  <td className="px-2 py-1.5">
+                    <span className="flex items-center gap-2">
+                      <VendorLogo vendorSlug={r.model.vendorSlug} className="h-4 w-4 shrink-0" />
+                      {r.model.slug ? (
+                        <Link href={`/models/${r.model.slug}`} className="whitespace-nowrap hover:underline">
+                          {r.model.name}
+                        </Link>
+                      ) : (
+                        <span className="whitespace-nowrap">{r.model.name}</span>
+                      )}
+                      <ProvisionalBadge r={r} />
+                    </span>
                   </td>
-                )}
-                <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
-                  <Accuracy r={r} k="gpqa_diamond" />
-                </td>
-                <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
-                  <Cost r={r} />
-                </td>
-                <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
-                  {r.costEstimated ? <Dash title="Not measured: OpenRouter has not benchmarked this model yet" /> : formatSeconds(r.timeS)}
-                </td>
-                {showSentiment && (
+                  <td className="px-2 py-1.5 text-right font-mono">{r.score.toFixed(1)}</td>
                   <td className="px-2 py-1.5 text-right font-mono">
-                    <Sentiment r={r} />
+                    <span className="cursor-help" title={qualityBreakdown(r, qualityWeights)}>
+                      {r.quality.toFixed(1)}
+                    </span>
                   </td>
-                )}
-                <td className="px-2 py-1.5 text-xs">
-                  <Status r={r} byId={byId} />
-                </td>
-              </tr>
-            ))}
+                  {showUsage && (
+                    <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
+                      <Usage r={r} />
+                    </td>
+                  )}
+                  <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
+                    <Eci r={r} fit={eciFit} />
+                  </td>
+                  <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
+                    <Tau r={r} />
+                  </td>
+                  {showArena && (
+                    <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
+                      <Arena r={r} />
+                    </td>
+                  )}
+                  <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
+                    <Accuracy r={r} k="gpqa_diamond" />
+                  </td>
+                  <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
+                    <Cost r={r} />
+                  </td>
+                  <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono">
+                    {r.costEstimated ? <Dash title="Not measured: OpenRouter has not benchmarked this model yet" /> : formatSeconds(r.timeS)}
+                  </td>
+                  {showSentiment && (
+                    <td className="px-2 py-1.5 text-right font-mono">
+                      <Sentiment r={r} />
+                    </td>
+                  )}
+                  <td className="px-2 py-1.5 text-xs">
+                    <Status r={r} byId={byId} />
+                  </td>
+                </tr>
+              );
+            })}
             {view.total === 0 && (
               <tr>
                 <td colSpan={columns.length} className="px-2 py-6 text-center text-sm text-muted">
@@ -593,6 +639,14 @@ export default function ValueTable({
             benchmarks it has already run, or failing that from its lab&apos;s benchmark table against
             the models it compares itself to, and is replaced as soon as Epoch or OpenRouter score
             it. Hover the ECI for the benchmarks used; the badge links to the source.
+          </>
+        )}
+        {unscored.length > 0 && (
+          <>
+            {" "}
+            Models marked <span className="font-medium">Not scored yet</span> came out in the last{" "}
+            {UNSCORED_NEW_DAYS} days and have no quality score so far; they are listed here but not
+            ranked, charted or placed in a tier.
           </>
         )}
         {anyUsageNew && (

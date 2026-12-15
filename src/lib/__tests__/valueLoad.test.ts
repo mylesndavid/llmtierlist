@@ -139,6 +139,38 @@ describe("loadValueData", () => {
     expect(top[0]).toMatchObject({ name: "unbenchmarked", slug: null, usageRank: 1 });
   });
 
+  it("lists recent catalog models with no score as unscored, and leaves them out of the ranking", async () => {
+    stubFetch();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-15T12:00:00Z"));
+    const day = (iso: string) => ({ release_date: iso, price_in: 5, price_out: 40 });
+    getCatalog.mockResolvedValueOnce([
+      { ...catalogEntry(first.id, "Catalog First", "proprietary"), ...day("2026-12-10") },
+      { ...catalogEntry("openai/gpt-6.3-astra", "GPT-6.3 Astra", "proprietary"), ...day("2026-12-11") },
+      { ...catalogEntry("acme/old-unscored", "Old", "proprietary"), ...day("2026-10-01") },
+    ]);
+    const v = await loadValueData();
+    vi.useRealTimers();
+    expect(v.ok).toBe(true);
+    if (!v.ok) return;
+    // the benchmarked model is ranked, so not listed again; the old one is out of the window
+    expect(v.unscored).toEqual([
+      {
+        id: "openai/gpt-6.3-astra",
+        name: "GPT-6.3 Astra",
+        vendor: "Vendor",
+        vendorSlug: "openai",
+        slug: "openai-gpt-6-3-astra",
+        releaseDate: "2026-12-11",
+        priceIn: 5,
+        priceOut: 40,
+        openWeights: false,
+      },
+    ]);
+    expect(v.byId.has("openai/gpt-6.3-astra")).toBe(false);
+    expect(v.result.models.some((r) => r.model.id === "openai/gpt-6.3-astra")).toBe(false);
+  });
+
   it("uses a catalog the caller already loaded", async () => {
     stubFetch();
     getCatalog.mockResolvedValueOnce([catalogEntry(first.id, "Catalog First", "open-weights")]);

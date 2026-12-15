@@ -3,6 +3,8 @@ import { presetWeights, scoreModels, type BenchMetric, type ValueModel } from ".
 import {
   EMPTY_FILTERS,
   filterRows,
+  filterUnscored,
+  tableLines,
   hasActiveFilters,
   labOptions,
   matchesQuery,
@@ -12,6 +14,7 @@ import {
   sortRows,
   type ValueRow,
 } from "../valueTable";
+import { unscoredNewModels, type UnscoredModel } from "../valueRows";
 
 function metric(accuracy: number, cost: number | null, durationMs: number | null): BenchMetric {
   return { accuracy, cost, durationMs, outputTokens: 1000, pinned: false, runs: 1, tasks: 1000 };
@@ -202,5 +205,104 @@ describe("pageList", () => {
     expect(pageList(10, 10)).toEqual([1, null, 9, 10]);
     // a gap of exactly one page shows that page instead of an ellipsis
     expect(pageList(4, 10)).toEqual([1, 2, 3, 4, 5, null, 10]);
+  });
+});
+
+// ---------------------------------------------------------------- unscored new models
+
+describe("unscoredNewModels", () => {
+  const now = new Date("2026-12-15T12:00:00Z");
+  const entry = (id: string, release_date: string | null, extra: Record<string, unknown> = {}) => ({
+    id,
+    slug: id.replace(/[^a-z0-9]+/g, "-"),
+    name: id.split("/")[1],
+    vendor: id.split("/")[0].toUpperCase(),
+    vendor_slug: id.split("/")[0],
+    license: "proprietary",
+    release_date,
+    price_in: 1.25,
+    price_out: 10,
+    ...extra,
+  });
+  const catalog = [
+    entry("openai/gpt-6.3-astra", "2026-12-11"),
+    entry("openai/gpt-6.3-astra:batch", "2026-12-11"),
+    entry("~openai/gpt-astra-latest", "2026-12-11"),
+    entry("acme/big", "2026-12-12"),
+    entry("lab/open-one", "2026-11-15", { license: "open-weights", price_in: null, price_out: null }),
+    entry("lab/too-old", "2026-11-14"),
+    entry("lab/no-date", null),
+    entry("lab/future", "2026-12-20"),
+  ];
+
+  it("keeps catalog models from the last 30 days that are not ranked, newest first", () => {
+    const out = unscoredNewModels(catalog, new Set(["acme/big"]), now);
+    expect(out.map((u) => u.id)).toEqual(["openai/gpt-6.3-astra", "lab/open-one"]);
+    expect(out[0]).toEqual({
+      id: "openai/gpt-6.3-astra",
+      name: "gpt-6.3-astra",
+      vendor: "OPENAI",
+      vendorSlug: "openai",
+      slug: "openai-gpt-6-3-astra",
+      releaseDate: "2026-12-11",
+      priceIn: 1.25,
+      priceOut: 10,
+      openWeights: false,
+    });
+    expect(out[1]).toMatchObject({ priceIn: null, priceOut: null, openWeights: true });
+  });
+});
+
+describe("unscored rows in the table", () => {
+  const unscored: UnscoredModel[] = [
+    {
+      id: "openai/gpt-6.3-astra",
+      name: "GPT-6.3 Astra",
+      vendor: "OpenAI",
+      vendorSlug: "openai",
+      slug: "gpt-6-3-astra",
+      releaseDate: "2026-12-11",
+      priceIn: 1.25,
+      priceOut: 10,
+      openWeights: false,
+    },
+    {
+      id: "zeta/new",
+      name: "Zeta New",
+      vendor: "ZETA",
+      vendorSlug: "zeta",
+      slug: null,
+      releaseDate: "2026-12-01",
+      priceIn: null,
+      priceOut: null,
+      openWeights: true,
+    },
+  ];
+  const uids = (us: UnscoredModel[]) => us.map((u) => u.id);
+
+  it("are found by search, lab and open weights", () => {
+    expect(uids(filterUnscored(unscored, EMPTY_FILTERS))).toEqual(["openai/gpt-6.3-astra", "zeta/new"]);
+    expect(uids(filterUnscored(unscored, { ...EMPTY_FILTERS, query: "astra" }))).toEqual(["openai/gpt-6.3-astra"]);
+    expect(uids(filterUnscored(unscored, { ...EMPTY_FILTERS, query: "openai 6.3" }))).toEqual(["openai/gpt-6.3-astra"]);
+    expect(uids(filterUnscored(unscored, { ...EMPTY_FILTERS, lab: "zeta" }))).toEqual(["zeta/new"]);
+    expect(uids(filterUnscored(unscored, { ...EMPTY_FILTERS, openWeights: true }))).toEqual(["zeta/new"]);
+  });
+
+  it("are hidden by the cost, speed and frontier chips, which need numbers they lack", () => {
+    for (const f of [{ cheap: true }, { fast: true }, { frontierOnly: true }]) {
+      expect(filterUnscored(unscored, { ...EMPTY_FILTERS, ...f })).toEqual([]);
+    }
+  });
+
+  it("follow the ranked rows whatever the sort, and count toward their lab", () => {
+    const lines = tableLines(sortRows(rows, { key: "name", asc: true }), unscored);
+    expect(lines.map((l) => l.kind)).toEqual([...rows.map(() => "scored"), "unscored", "unscored"]);
+    expect(lines.slice(-2).map((l) => (l.kind === "unscored" ? l.model.id : null))).toEqual(uids(unscored));
+    expect(labOptions(rows, unscored)).toEqual([
+      { slug: "zeta", name: "ZETA", count: 3 },
+      { slug: "acme", name: "ACME", count: 2 },
+      { slug: "beta", name: "BETA", count: 1 },
+      { slug: "openai", name: "OpenAI", count: 1 },
+    ]);
   });
 });

@@ -3,7 +3,7 @@ import { unstable_rethrow } from "next/navigation";
 import { getBaseModelsWithStats } from "./data";
 import { loadBenchmarks, loadUsage, type BenchmarkLoad, type UsageLoad } from "./valueData";
 import { rankUsage, type ScoreResult, type ScoredModel, type UsageStat, type ValueModel } from "./value";
-import { joinValueModels, scoreBalanced, withArena, withEci } from "./valueRows";
+import { joinValueModels, scoreBalanced, unscoredNewModels, withArena, withEci, type UnscoredModel } from "./valueRows";
 import { catalogFromOpenRouter, loadOpenRouterModels } from "./openrouterCatalog";
 import type { ModelWithStats } from "./types";
 import { loadEpochEci, type EciLoad } from "./epochData";
@@ -71,6 +71,11 @@ export type ValueData = ValueDataCommon &
         /** `models` scored with the Balanced preset */
         result: ScoreResult<ValueModel>;
         byId: Map<string, ScoredModel<ValueModel>>;
+        /**
+         * catalog models released in the last 30 days that are not ranked yet,
+         * newest first: listed in the table as "Not scored yet", never ranked
+         */
+        unscored: UnscoredModel[];
         showUsage: boolean;
         /** at least one model has license data from the catalog */
         showOpenWeights: boolean;
@@ -156,6 +161,7 @@ export async function loadValueData(catalog?: Catalog): Promise<ValueData> {
     models,
     result,
     byId: new Map(result.models.map((r) => [r.model.id, r])),
+    unscored: unscoredNewModels(cat.models, new Set(result.models.map((r) => r.model.id)), new Date()),
     showUsage: usage != null,
     showOpenWeights: models.some((m) => m.openWeights != null),
     lastRunAt: bench.lastRunAt ?? null,

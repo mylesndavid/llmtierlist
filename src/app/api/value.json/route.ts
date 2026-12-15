@@ -25,6 +25,12 @@ const pct = (v: number | null) => (v == null ? null : round2(v));
  * lists the benchmarks used and the compared models (or, for Epoch's results,
  * their count). `usage_excluded_new` marks a model released less than
  * a week before the usage data: usage is left out of its `q`.
+ *
+ * After the ranked rows come catalog models released in the last 30 days that
+ * have no score yet (`scored: false`, `status: "not_scored_yet"`), newest
+ * first, with their release date and list prices (USD per 1M tokens). Their
+ * `q`, `value_score`, `tier` and `rank` are null. Ranked rows carry
+ * `scored: true`.
  */
 export async function GET() {
   const data = await loadValueData();
@@ -72,53 +78,72 @@ export async function GET() {
       cost_estimates: data.estimates.count
         ? { count: data.estimates.count, method: "same lab's most recent OpenRouter-benchmarked cost, scaled by list price" }
         : null,
-      rows: data.result.models.map((r) => ({
-        ...toSnapshotRow(r, data.snapshotDate),
-        eci: Math.round(r.eci * 100) / 100,
-        eci_estimated: r.eciEstimated,
-        eci_provisional: r.eciProvisional,
-        eci_source: r.model.eci?.provisional?.source ?? null,
-        ...(r.model.eci?.provisional
-          ? {
-              provisional: {
-                method: r.model.eci.provisional.method,
-                page: r.model.eci.provisional.page ?? null,
-                note: r.model.eci.provisional.note ?? null,
-                date: r.model.eci.provisional.date,
-                raw: r.model.eci.provisional.raw ?? null,
-                clamped: r.model.eci.provisional.clamped ?? false,
-                compared: r.model.eci.provisional.compared,
-                compared_count: r.model.eci.provisional.comparedCount ?? r.model.eci.provisional.compared.length,
-                ...(r.model.eci.provisional.atCeiling ? { at_ceiling: r.model.eci.provisional.atCeiling } : {}),
-                rows: r.model.eci.provisional.rows.map((x) => ({
-                  benchmark: x.benchmark,
-                  section: x.section,
-                  target: x.target,
-                  ...(x.version ? { version: x.version } : {}),
-                  ...(x.n != null ? { n: x.n } : {}),
-                  predicted: round2(x.predicted),
-                  slope: Math.round(x.slope * 1e4) / 1e4,
-                  r2: Math.round(x.r2 * 1e4) / 1e4,
-                  models: x.models,
-                })),
-              },
-            }
-          : {}),
-        eci_ci_low: r.model.eci?.ciLow ?? null,
-        eci_ci_high: r.model.eci?.ciHigh ?? null,
-        arena: r.arena == null ? null : round2(r.arena),
-        arena_estimated: r.arenaEstimated,
-        tau_estimated: r.tauEstimated,
-        percentiles: {
-          usage: pct(r.percentiles.usage),
-          eci: pct(r.percentiles.eci),
-          tau: pct(r.percentiles.tau),
-          arena: pct(r.percentiles.arena),
-        },
-        usage_excluded_new: r.model.usageExcludedNew ?? false,
-        cost_estimated: r.costEstimated,
-        ...(r.model.estimate ? { cost_basis: r.model.estimate.costBasis } : {}),
-      })),
+      unscored_new: data.unscored.length,
+      rows: [
+        ...data.result.models.map((r) => ({
+          ...toSnapshotRow(r, data.snapshotDate),
+          scored: true,
+          rank: r.rank,
+          eci: Math.round(r.eci * 100) / 100,
+          eci_estimated: r.eciEstimated,
+          eci_provisional: r.eciProvisional,
+          eci_source: r.model.eci?.provisional?.source ?? null,
+          ...(r.model.eci?.provisional
+            ? {
+                provisional: {
+                  method: r.model.eci.provisional.method,
+                  page: r.model.eci.provisional.page ?? null,
+                  note: r.model.eci.provisional.note ?? null,
+                  date: r.model.eci.provisional.date,
+                  raw: r.model.eci.provisional.raw ?? null,
+                  clamped: r.model.eci.provisional.clamped ?? false,
+                  compared: r.model.eci.provisional.compared,
+                  compared_count: r.model.eci.provisional.comparedCount ?? r.model.eci.provisional.compared.length,
+                  ...(r.model.eci.provisional.atCeiling ? { at_ceiling: r.model.eci.provisional.atCeiling } : {}),
+                  rows: r.model.eci.provisional.rows.map((x) => ({
+                    benchmark: x.benchmark,
+                    section: x.section,
+                    target: x.target,
+                    ...(x.version ? { version: x.version } : {}),
+                    ...(x.n != null ? { n: x.n } : {}),
+                    predicted: round2(x.predicted),
+                    slope: Math.round(x.slope * 1e4) / 1e4,
+                    r2: Math.round(x.r2 * 1e4) / 1e4,
+                    models: x.models,
+                  })),
+                },
+              }
+            : {}),
+          eci_ci_low: r.model.eci?.ciLow ?? null,
+          eci_ci_high: r.model.eci?.ciHigh ?? null,
+          arena: r.arena == null ? null : round2(r.arena),
+          arena_estimated: r.arenaEstimated,
+          tau_estimated: r.tauEstimated,
+          percentiles: {
+            usage: pct(r.percentiles.usage),
+            eci: pct(r.percentiles.eci),
+            tau: pct(r.percentiles.tau),
+            arena: pct(r.percentiles.arena),
+          },
+          usage_excluded_new: r.model.usageExcludedNew ?? false,
+          cost_estimated: r.costEstimated,
+          ...(r.model.estimate ? { cost_basis: r.model.estimate.costBasis } : {}),
+        })),
+        ...data.unscored.map((u) => ({
+          day: data.snapshotDate,
+          model_id: u.id,
+          name: u.name,
+          scored: false,
+          status: "not_scored_yet",
+          release_date: u.releaseDate,
+          price_in: u.priceIn,
+          price_out: u.priceOut,
+          rank: null,
+          q: null,
+          value_score: null,
+          tier: null,
+        })),
+      ],
     },
     { headers: { "Cache-Control": "public, max-age=3600" } }
   );
