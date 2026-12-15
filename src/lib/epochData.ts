@@ -2,11 +2,18 @@ import "server-only";
 import { unstable_rethrow } from "next/navigation";
 import { d1Query } from "./d1";
 import { cachedJson } from "./edgeCache";
-import { EPOCH_ZIP_URL, eciOf, epochSnapshotFromZip, parseEpochScores, type EpochScore } from "./epoch";
+import { EPOCH_ZIP_URL, eciOf, epochFromZip, parseEpochScores, type EpochScore } from "./epoch";
 import type { EciScore } from "./eci";
 import { buildMatchIndex } from "./modelMatch";
 import { loadOpenRouterModels } from "./openrouterCatalog";
-import { computeProvisionals, fetchReadme, provisionalOf, withoutProvisional } from "./provisional";
+import {
+  computeEpochProvisionals,
+  computeProvisionals,
+  fetchReadme,
+  pickProvisionals,
+  provisionalOf,
+  withoutProvisional,
+} from "./provisional";
 import { d1Available } from "./xPanelStore";
 
 /**
@@ -34,7 +41,7 @@ export type EciLoad =
       /** Epoch AI's own ECI by OpenRouter id */
       byId: Record<string, EciScore>;
       /**
-       * Provisional ECIs the sync fitted from labs' model cards for new models
+       * Provisional ECIs the sync fitted from Epoch's own results or labs' model cards for new models
        * Epoch has not scored (see provisional.ts); never Epoch's data
        */
       provisional: Record<string, EciScore>;
@@ -68,8 +75,8 @@ async function eciFromD1(): Promise<EciData> {
 /**
  * Local development only: parse Epoch's archive directly, as the daily sync
  * does, when D1 is not reachable (no credentials), so the ranking can be
- * previewed. It also fetches new models' cards for provisional ECIs, as the
- * sync does. Production pages read the stored rows only.
+ * previewed. It also computes provisional ECIs (Epoch's own results first,
+ * then new models' cards), as the sync does. Production pages read the stored rows only.
  */
 async function eciFromZip(): Promise<EciData> {
   const [res, or] = await Promise.all([
@@ -78,7 +85,7 @@ async function eciFromZip(): Promise<EciData> {
   ]);
   if (!res.ok) throw new Error(`${EPOCH_ZIP_URL} returned ${res.status}`);
   if (!or.ok) throw new Error(`OpenRouter model list unavailable: ${or.error}`);
-  const snap = await epochSnapshotFromZip(
+  const { files, snap } = await epochFromZip(
     await res.arrayBuffer(),
     buildMatchIndex(or.models.map((m) => ({ id: m.id, name: m.name })))
   );
@@ -88,13 +95,17 @@ async function eciFromZip(): Promise<EciData> {
     if (e) out.byId[id] = e;
   }
   try {
+    const eci = new Map(Object.entries(out.byId).map(([id, e]) => [id, e.value]));
+    const now = new Date();
+    const fromEpoch = computeEpochProvisionals({ files, snap, models: or.models, eci, now });
     const run = await computeProvisionals({
       models: or.models,
-      eci: new Map(Object.entries(out.byId).map(([id, e]) => [id, e.value])),
-      now: new Date(),
+      eci,
+      now,
       fetchText: fetchReadme,
+      skip: new Set(Object.keys(fromEpoch.scores)),
     });
-    out.provisional = run.scores;
+    out.provisional = pickProvisionals(fromEpoch.scores, run.scores);
   } catch (err) {
     console.error("provisional eci: dev fallback failed:", err instanceof Error ? err.message : err);
   }

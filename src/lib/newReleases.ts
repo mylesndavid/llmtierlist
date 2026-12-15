@@ -88,8 +88,10 @@ export interface ReleaseValue {
   eciEstimated?: boolean;
   /** no OpenRouter τ² result: its percentile in Q is estimated */
   tauEstimated?: boolean;
-  /** neither Epoch nor OpenRouter has scored it: ECI from the lab's own benchmark table (provisional) */
+  /** neither Epoch nor OpenRouter has scored it: ECI estimated from early benchmark results (provisional) */
   eciProvisional?: boolean;
+  /** what a provisional ECI rests on: Epoch's own runs, or the lab's benchmark table (or a hand entry) */
+  eciProvisionalFrom?: "epoch" | "lab";
   /** released less than a week ago: usage not counted in Q yet */
   usageExcludedNew?: boolean;
 }
@@ -99,7 +101,9 @@ export function releaseEstimateNote(v: ReleaseValue): string | null {
   const parts: string[] = [];
   if (v.eciProvisional) {
     parts.push(
-      "Provisional: quality estimated from the lab's own benchmark table against the models it compares itself to, until Epoch AI or OpenRouter score it"
+      v.eciProvisionalFrom === "epoch"
+        ? "Provisional: quality estimated from Epoch AI's results on the benchmarks it has run so far, until Epoch publishes its index or OpenRouter scores it"
+        : "Provisional: quality estimated from the lab's own benchmark table against the models it compares itself to, until Epoch AI or OpenRouter score it"
     );
   }
   if (v.usageExcludedNew) {

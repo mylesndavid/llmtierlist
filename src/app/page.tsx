@@ -60,7 +60,7 @@ export default async function Home({
                   {[
                     value.quality.estimatedEci > 0 && `${value.quality.estimatedEci} estimated from OpenRouter GPQA and τ²`,
                     value.quality.provisionalEci > 0 &&
-                      `${value.quality.provisionalEci} provisional from labs' own benchmarks`,
+                      `${value.quality.provisionalEci} provisional from early benchmark results`,
                   ]
                     .filter(Boolean)
                     .join("; ")}
@@ -107,6 +107,7 @@ export default async function Home({
       {value.ok ? (
         <ValueTierList
           models={models}
+          unscored={value.unscored}
           initialPreset={initialPreset}
           showUsage={value.showUsage}
           showOpenWeights={value.showOpenWeights}

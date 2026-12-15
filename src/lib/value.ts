@@ -478,7 +478,7 @@ export interface ScoredModel<M extends BenchModel = BenchModel> {
   /** ECI estimated from OpenRouter's GPQA and τ² because Epoch has not scored the model */
   eciEstimated: boolean;
   /**
-   * ECI is provisional: fitted from the lab's own benchmark table (or entered
+   * ECI is provisional: fitted from Epoch's own early results or the lab's benchmark table (or entered
    * by hand) for a new model neither Epoch nor OpenRouter has scored yet
    * (model.eci.provisional holds the source and the rows used)
    */

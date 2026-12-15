@@ -174,7 +174,7 @@ export default function ValueScatter({
             <svg width="10" height="10" aria-hidden>
               <circle cx="5" cy="5" r="3.5" fill="var(--surface)" stroke={PROVISIONAL} strokeWidth="1.5" />
             </svg>
-            Provisional (lab-reported benchmarks)
+            Provisional (early benchmark results)
           </span>
         )}
         <span className="ml-auto hidden sm:inline">Hover for details, click to open the model</span>

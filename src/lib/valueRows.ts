@@ -10,6 +10,7 @@ import {
   type ValueModel,
 } from "./value";
 import type { EciScore } from "./eci";
+import { isEstimable } from "./estimates";
 
 /**
  * Pure helpers shared by every page that shows value numbers, so a model's
@@ -122,4 +123,59 @@ export function toSnapshotRow(r: ScoredModel<ValueModel>, day: string): ValueSna
     time_per_task_s: sig(r.timeS),
     usage_rank: r.model.usage?.rank ?? null,
   };
+}
+
+/** Days after release an unscored model is still listed in the table as "Not scored yet". */
+export const UNSCORED_NEW_DAYS = 30;
+
+/** A recent catalog model with no score yet: listed in the table, kept out of the chart and tiers. */
+export interface UnscoredModel {
+  id: string;
+  name: string;
+  vendor: string;
+  vendorSlug: string;
+  slug: string | null;
+  /** YYYY-MM-DD */
+  releaseDate: string;
+  /** USD per 1M tokens */
+  priceIn: number | null;
+  priceOut: number | null;
+  openWeights: boolean | null;
+}
+
+/**
+ * Catalog models released in the last `days` days (by UTC day) that are not
+ * among the scored models, newest first. Variant listings and aliases are
+ * skipped, as everywhere else (isEstimable).
+ */
+export function unscoredNewModels(
+  catalog: Array<CatalogRef & { price_in?: number | null; price_out?: number | null }>,
+  scored: Set<string>,
+  now: Date,
+  days = UNSCORED_NEW_DAYS
+): UnscoredModel[] {
+  const today = now.toISOString().slice(0, 10);
+  const since = new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
+  return catalog
+    .filter(
+      (c) =>
+        isEstimable(c.id) &&
+        !scored.has(c.id) &&
+        typeof c.release_date === "string" &&
+        /^\d{4}-\d{2}-\d{2}$/.test(c.release_date) &&
+        c.release_date >= since &&
+        c.release_date <= today
+    )
+    .map((c) => ({
+      id: c.id,
+      name: c.name,
+      vendor: c.vendor,
+      vendorSlug: c.vendor_slug,
+      slug: c.slug || null,
+      releaseDate: c.release_date!,
+      priceIn: c.price_in ?? null,
+      priceOut: c.price_out ?? null,
+      openWeights: c.license == null ? null : c.license === "open-weights",
+    }))
+    .sort((a, b) => b.releaseDate.localeCompare(a.releaseDate) || a.name.localeCompare(b.name));
 }

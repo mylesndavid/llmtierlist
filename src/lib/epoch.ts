@@ -199,8 +199,18 @@ export interface EpochScore {
   provisional?: ProvisionalInfo;
 }
 
+/** One of Epoch's runs of a model on a benchmark (a model is often run at several reasoning settings). */
+export interface EpochRun {
+  /** Epoch's model version, e.g. "gpt-6.3-astra_max" */
+  version: string;
+  /** 0-1 fraction (after the benchmark's scale) */
+  score: number;
+}
+
 export interface EpochSnapshot {
   byModel: Record<string, EpochScore[]>;
+  /** every run per OpenRouter id and benchmark name, for provisional ECIs (provisional.ts); not stored */
+  runs?: Record<string, Record<string, EpochRun[]>>;
   benchmarks: string[];
   coverage: Record<string, { rows: number; models: number; matchedModels: number; unmatched: string[] }>;
 }
@@ -223,6 +233,8 @@ export interface EpochFiles {
   eci?: string;
   /** model_metadata.csv, used as a fallback name source */
   modelMetadata?: string;
+  /** epoch_capabilities_index/processed_data_for_eci.csv: the scores Epoch feeds into the index */
+  processedEci?: string;
 }
 
 /**
@@ -262,7 +274,8 @@ export function buildEpochSnapshot(input: EpochFiles, index: MatchIndex): EpochS
     return id;
   };
 
-  const snap: EpochSnapshot = { byModel: {}, benchmarks: [], coverage: {} };
+  const snap: EpochSnapshot = { byModel: {}, runs: {}, benchmarks: [], coverage: {} };
+  const runs = snap.runs!;
   const best = new Map<string, EpochScore>();
 
   for (const b of benchmarks) {
@@ -284,6 +297,7 @@ export function buildEpochSnapshot(input: EpochFiles, index: MatchIndex): EpochS
         continue;
       }
       matchedVersions.add(version);
+      ((runs[id] ??= {})[b.name] ??= []).push({ version, score: raw * b.scale });
       const score: EpochScore = {
         benchmark: b.name,
         label: benchmarkLabel(b.name),
@@ -361,24 +375,31 @@ export function buildEpochSnapshot(input: EpochFiles, index: MatchIndex): EpochS
  * read the stored rows from D1. Throws when the archive is unusable.
  */
 export async function epochSnapshotFromZip(buf: ArrayBuffer, index: MatchIndex): Promise<EpochSnapshot> {
-  const files = await readZipText(buf, wantedEpochFile);
-  const metadata = files.get("benchmark_metadata.csv");
-  if (!metadata) throw new Error("Epoch archive has no benchmark_metadata.csv");
-  const snap = buildEpochSnapshot(
-    {
-      metadata,
-      files,
-      eci: files.get("epoch_capabilities_index/eci_scores.csv"),
-      modelMetadata: files.get("model_metadata.csv"),
-    },
-    index
-  );
-  if (Object.keys(snap.byModel).length === 0) throw new Error("Epoch data matched no models");
-  return snap;
+  return (await epochFromZip(buf, index)).snap;
 }
 
+/** The archive's files and the matched snapshot; the files also feed provisional ECIs (provisional.ts). */
+export async function epochFromZip(buf: ArrayBuffer, index: MatchIndex): Promise<{ files: EpochFiles; snap: EpochSnapshot }> {
+  const all = await readZipText(buf, wantedEpochFile);
+  const metadata = all.get("benchmark_metadata.csv");
+  if (!metadata) throw new Error("Epoch archive has no benchmark_metadata.csv");
+  const files: EpochFiles = {
+    metadata,
+    files: all,
+    eci: all.get(ECI_SCORES_FILE),
+    modelMetadata: all.get("model_metadata.csv"),
+    processedEci: all.get(PROCESSED_ECI_FILE),
+  };
+  const snap = buildEpochSnapshot(files, index);
+  if (Object.keys(snap.byModel).length === 0) throw new Error("Epoch data matched no models");
+  return { files, snap };
+}
+
+const ECI_SCORES_FILE = "epoch_capabilities_index/eci_scores.csv";
+const PROCESSED_ECI_FILE = "epoch_capabilities_index/processed_data_for_eci.csv";
+
 /** One row of the epoch_scores table per matched model. Column names match db/schema.sql. */
-export function epochRows(snap: EpochSnapshot): Array<{ model_id: string; scores: string }> {
+export function epochRows(snap: Pick<EpochSnapshot, "byModel">): Array<{ model_id: string; scores: string }> {
   return Object.entries(snap.byModel)
     .filter(([, scores]) => scores.length > 0)
     .map(([model_id, scores]) => ({ model_id, scores: JSON.stringify(scores) }))
@@ -425,7 +446,8 @@ export function wantedEpochFile(name: string): boolean {
   return (
     name === "benchmark_metadata.csv" ||
     name === "model_metadata.csv" ||
-    name === "epoch_capabilities_index/eci_scores.csv" ||
+    name === ECI_SCORES_FILE ||
+    name === PROCESSED_ECI_FILE ||
     (/^[a-z0-9_]+\.csv$/.test(name) && !name.endsWith("_external.csv"))
   );
 }

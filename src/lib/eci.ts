@@ -26,7 +26,7 @@ export interface EciScore {
   date: string | null;
   /**
    * Set when this is not Epoch's score but a provisional one: fitted from the
-   * lab's own benchmark table (or hand-entered) for a new model nobody has
+   * Epoch's own early benchmark results or the lab's benchmark table (or hand-entered) for a new model nobody has
    * scored yet (see provisional.ts)
    */
   provisional?: ProvisionalInfo | null;
