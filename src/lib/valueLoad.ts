@@ -84,7 +84,7 @@ export type ValueData = ValueDataCommon &
           withEci: number;
           /** ranked models whose ECI is estimated from OpenRouter's GPQA and τ² */
           estimatedEci: number;
-          /** ranked models with a provisional ECI from the lab's own benchmarks (see provisional.ts) */
+          /** ranked models with a provisional ECI from early benchmark results, Epoch's or the lab's (see provisional.ts) */
           provisionalEci: number;
           /** ranked models released too recently for usage to count in Q */
           usageExcludedNew: number;

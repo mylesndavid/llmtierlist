@@ -135,7 +135,7 @@ function Pinned({ show }: { show: boolean }) {
   ) : null;
 }
 
-/** "provisional" badge for a model whose ECI comes from its lab's own benchmarks; links to the source. */
+/** "provisional" badge for a model whose ECI is estimated from early benchmark results; links to the source. */
 export function ProvisionalBadge({ r }: { r: Row }) {
   const info = r.model.eci?.provisional;
   if (!info) return null;
@@ -589,9 +589,10 @@ export default function ValueTable({
             {" "}
             A <span className="text-amber-300">provisional</span> badge (and{" "}
             <span className="font-mono">prov.</span> on the ECI) marks a new model neither Epoch nor
-            OpenRouter has scored yet: its ECI is estimated from its lab&apos;s own benchmark table
-            against the models it compares itself to, and is replaced as soon as Epoch or OpenRouter
-            score it. Hover the ECI for the rows used; the badge links to the source.
+            OpenRouter has scored yet: its ECI is estimated from Epoch&apos;s own results on the
+            benchmarks it has already run, or failing that from its lab&apos;s benchmark table against
+            the models it compares itself to, and is replaced as soon as Epoch or OpenRouter score
+            it. Hover the ECI for the benchmarks used; the badge links to the source.
           </>
         )}
         {anyUsageNew && (

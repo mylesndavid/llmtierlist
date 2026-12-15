@@ -12,7 +12,7 @@ import {
   type ScoredModel,
   type ValueModel,
 } from "@/lib/value";
-import { provisionalLink, provisionalSummary, provisionalTitle } from "@/lib/provisionalText";
+import { provisionalLine, provisionalLink, provisionalMethodText, provisionalTitle } from "@/lib/provisionalText";
 import { TierBadge } from "./ReleaseRow";
 
 function Stat({ label, title, children }: { label: string; title?: string; children: React.ReactNode }) {
@@ -38,15 +38,20 @@ function ProvisionalDetail({ r }: { r: ScoredModel<ValueModel> }) {
   return (
     <div className="mt-4 border-l-2 border-amber-400/70 pl-3 text-xs text-muted">
       <p>
-        <span className="mr-1.5 rounded-sm border border-amber-400/60 px-1 py-px text-[10px] font-medium uppercase tracking-wide text-amber-300">
-          provisional
-        </span>
-        {provisionalSummary(r.model.vendor, info)}.{" "}
+        {info.method !== "epoch-benchmarks" && (
+          <span className="mr-1.5 rounded-sm border border-amber-400/60 px-1 py-px text-[10px] font-medium uppercase tracking-wide text-amber-300">
+            provisional
+          </span>
+        )}
+        {provisionalLine(r.model.vendor, info)}{" "}
         <a href={provisionalLink(info)} target="_blank" rel="noopener noreferrer" className="underline hover:text-foreground">
-          Source
+          {info.method === "epoch-benchmarks" ? "Epoch's benchmarks" : "Source"}
         </a>
       </p>
-      {info.rows.length > 0 && (
+      {info.method === "epoch-benchmarks" && info.rows.length > 0 && (
+        <p className="mt-1">{provisionalMethodText(r.eci, info)}</p>
+      )}
+      {info.method !== "epoch-benchmarks" && info.rows.length > 0 && (
         <p className="mt-1">
           ECI {r.eci.toFixed(1)} is the median of {info.rows.length} benchmark rows, each a straight-line fit
           from score to Epoch&apos;s ECI over the compared models

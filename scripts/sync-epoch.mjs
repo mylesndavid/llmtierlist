@@ -5,10 +5,12 @@
 // the value ranking's quality measure; the rest are shown on model pages.
 // Runs every 6 hours from GitHub Actions.
 //
-// It also stores a provisional ECI for each catalog model released in the
-// last 30 days that Epoch has not scored, fitted from the benchmark table on
-// the model's Hugging Face card against the models it compares itself to
-// (src/lib/provisional.ts). That entry ("Provisional ECI", with a
+// It also stores a provisional ECI for catalog models Epoch has not put in
+// its index yet (src/lib/provisional.ts). The first choice is Epoch's own
+// results: a model Epoch has already run on its index benchmarks is placed on
+// a per-benchmark line from score to ECI over the models Epoch has scored.
+// Failing that, for a model released in the last 30 days, the benchmark table
+// on its Hugging Face card is fitted against the models it compares itself to. That entry ("Provisional ECI", with a
 // `provisional` object naming the source and the rows used) sits in the same
 // epoch_scores row, written in the same pass, so the stale-row cleanup below
 // never removes a fresh one and drops it once Epoch scores the model or it
@@ -19,9 +21,10 @@
 // src/lib/modelMatch.ts), bundled in memory with esbuild, which `npm ci`
 // already installs for the OpenNext build.
 //
-// Usage: node scripts/sync-epoch.mjs [--dry-run]
+// Usage: node scripts/sync-epoch.mjs [--dry-run] [--zip path/to/benchmark_data.zip]
 // Env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_D1_DATABASE_ID
 // --dry-run parses and matches but writes nothing (no credentials needed).
+// --zip reads a saved copy of Epoch's archive instead of downloading it (dry runs only).
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -37,6 +40,12 @@ try {
 } catch {}
 
 const DRY_RUN = process.argv.includes("--dry-run");
+const zipArg = process.argv.indexOf("--zip");
+const ZIP_PATH = zipArg >= 0 ? process.argv[zipArg + 1] : null;
+if (ZIP_PATH != null && !DRY_RUN) {
+  console.error("--zip is for dry runs only");
+  process.exit(1);
+}
 const { CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_D1_DATABASE_ID } = process.env;
 if (!DRY_RUN && (!CLOUDFLARE_API_TOKEN || !CLOUDFLARE_ACCOUNT_ID || !CLOUDFLARE_D1_DATABASE_ID)) {
   console.error("Missing Cloudflare credentials");
@@ -63,7 +72,7 @@ async function loadLib() {
       contents: `
         export * from "./src/lib/epoch.ts";
         export { buildMatchIndex } from "./src/lib/modelMatch.ts";
-        export { computeProvisionals, fetchReadme, provisionalEntry, provisionalOf, provisionalCandidates } from "./src/lib/provisional.ts";
+        export { computeEpochProvisionals, computeProvisionals, fetchReadme, pickProvisionals, provisionalEntry, provisionalOf, provisionalCandidates } from "./src/lib/provisional.ts";
       `,
       resolveDir: root,
       loader: "ts",
@@ -81,12 +90,14 @@ async function loadLib() {
 const {
   EPOCH_ZIP_URL,
   buildMatchIndex,
-  epochSnapshotFromZip,
+  epochFromZip,
   epochRows,
   eciOf,
   parseEpochScores,
+  computeEpochProvisionals,
   computeProvisionals,
   fetchReadme,
+  pickProvisionals,
   provisionalEntry,
   provisionalOf,
 } = await loadLib();
@@ -104,14 +115,22 @@ if (candidates.length === 0) {
   process.exit(1);
 }
 
-console.log(`Fetching ${EPOCH_ZIP_URL}…`);
-const zipRes = await fetch(EPOCH_ZIP_URL, { headers: { Accept: "application/zip" } });
-if (!zipRes.ok) {
-  console.error(`${EPOCH_ZIP_URL} returned ${zipRes.status}`);
-  process.exit(1);
+let zipBuf;
+if (ZIP_PATH) {
+  console.log(`Reading ${ZIP_PATH}…`);
+  const b = readFileSync(ZIP_PATH);
+  zipBuf = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+} else {
+  console.log(`Fetching ${EPOCH_ZIP_URL}…`);
+  const zipRes = await fetch(EPOCH_ZIP_URL, { headers: { Accept: "application/zip" } });
+  if (!zipRes.ok) {
+    console.error(`${EPOCH_ZIP_URL} returned ${zipRes.status}`);
+    process.exit(1);
+  }
+  zipBuf = await zipRes.arrayBuffer();
 }
 const t0 = performance.now();
-const snap = await epochSnapshotFromZip(await zipRes.arrayBuffer(), buildMatchIndex(candidates));
+const { files, snap } = await epochFromZip(zipBuf, buildMatchIndex(candidates));
 console.log(`Parsed and matched ${Object.keys(snap.byModel).length} models in ${Math.round(performance.now() - t0)} ms.`);
 for (const [name, c] of Object.entries(snap.coverage)) {
   console.log(`  ${name}: ${c.matchedModels} of ${c.models} matched${c.unmatched.length ? `, ${c.unmatched.length} unmatched` : ""}`);
@@ -123,6 +142,15 @@ for (const [id, scores] of Object.entries(snap.byModel)) {
   const e = eciOf(scores);
   if (e) eciById.set(id, e.value);
 }
+console.log("Fitting provisional ECIs from Epoch's own results for models it has run but not indexed…");
+const fromEpoch = computeEpochProvisionals({
+  files,
+  snap,
+  models: orModels.map((m) => ({ id: m.id, created: Number(m.created) })),
+  eci: eciById,
+  now: new Date(),
+});
+for (const line of fromEpoch.log) console.log(`  ${line}`);
 console.log("Fitting provisional ECIs from new models' Hugging Face cards…");
 const prov = await computeProvisionals({
   models: orModels.map((m) => ({
@@ -134,6 +162,7 @@ const prov = await computeProvisionals({
   eci: eciById,
   now: new Date(),
   fetchText: fetchReadme,
+  skip: new Set(Object.keys(fromEpoch.scores)),
 });
 for (const line of prov.log) console.log(`  ${line}`);
 if (prov.failed.length && !DRY_RUN) {
@@ -151,10 +180,15 @@ if (prov.failed.length && !DRY_RUN) {
     }
   }
 }
-for (const [id, score] of Object.entries(prov.scores)) {
+// Epoch's own results beat a model card.
+const provisional = pickProvisionals(fromEpoch.scores, prov.scores);
+for (const [id, score] of Object.entries(provisional)) {
   (snap.byModel[id] ??= []).push(provisionalEntry(score));
 }
-console.log(`Provisional ECIs: ${Object.keys(prov.scores).length}.`);
+console.log(
+  `Provisional ECIs: ${Object.keys(provisional).length} ` +
+    `(${Object.keys(fromEpoch.scores).length} from Epoch's results, ${Object.keys(provisional).length - Object.keys(fromEpoch.scores).length} from cards).`
+);
 const rows = epochRows(snap);
 
 if (DRY_RUN) {

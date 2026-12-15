@@ -27,6 +27,9 @@ export async function loadNewReleases(days = 30, now = new Date(), value?: Value
         eciEstimated: r.eciEstimated,
         tauEstimated: r.tauEstimated,
         eciProvisional: r.eciProvisional,
+        ...(r.eciProvisional
+          ? { eciProvisionalFrom: r.model.eci?.provisional?.method === "epoch-benchmarks" ? ("epoch" as const) : ("lab" as const) }
+          : {}),
         usageExcludedNew: r.model.usageExcludedNew ?? false,
       });
     }

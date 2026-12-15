@@ -262,7 +262,7 @@ export default function ValueTierList({
           {costEstimatedCount > provisionalCount &&
             " Hollow dashed points are newer models OpenRouter has not benchmarked yet; their cost per task is estimated from list prices."}
           {provisionalCount > 0 &&
-            " Hollow amber points are provisional: brand-new models whose quality rests on their lab's own benchmark table (cost from list prices)."}
+            " Hollow amber points are provisional: brand-new models whose quality rests on early benchmark results, from Epoch or the lab (cost from list prices)."}
         </p>
       </section>
 

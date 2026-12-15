@@ -19,9 +19,11 @@ const pct = (v: number | null) => (v == null ? null : round2(v));
  * `cost_estimated: true`: cost per task estimated from list prices (never
  * credited for being below the median), no GPQA, τ² or time.
  * `eci_provisional` marks a new model neither Epoch nor OpenRouter has scored
- * whose ECI is fitted from its lab's own benchmark table (or entered by hand);
- * `eci_source` is that table's URL and `provisional` lists the rows and
- * compared models used. `usage_excluded_new` marks a model released less than
+ * whose ECI is fitted from Epoch's own results on the benchmarks it has run
+ * (`eci_source` "Epoch benchmark results"), or from its lab's own benchmark
+ * table (or entered by hand; `eci_source` is that table's URL); `provisional`
+ * lists the benchmarks used and the compared models (or, for Epoch's results,
+ * their count). `usage_excluded_new` marks a model released less than
  * a week before the usage data: usage is left out of its `q`.
  */
 export async function GET() {
@@ -86,10 +88,13 @@ export async function GET() {
                 raw: r.model.eci.provisional.raw ?? null,
                 clamped: r.model.eci.provisional.clamped ?? false,
                 compared: r.model.eci.provisional.compared,
+                compared_count: r.model.eci.provisional.comparedCount ?? r.model.eci.provisional.compared.length,
                 rows: r.model.eci.provisional.rows.map((x) => ({
                   benchmark: x.benchmark,
                   section: x.section,
                   target: x.target,
+                  ...(x.version ? { version: x.version } : {}),
+                  ...(x.n != null ? { n: x.n } : {}),
                   predicted: round2(x.predicted),
                   slope: Math.round(x.slope * 1e4) / 1e4,
                   r2: Math.round(x.r2 * 1e4) / 1e4,
