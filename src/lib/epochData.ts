@@ -112,29 +112,51 @@ async function eciFromZip(): Promise<EciData> {
   return out;
 }
 
-let memory: { data: EciData; source: "d1" | "zip"; ts: number } | null = null;
+/** How often an isolate asks D1 whether the sync has written new rows. */
+const VERSION_CHECK_S = 5 * 60;
+
+let memory: { data: EciData; source: "d1" | "zip"; ts: number; version: string | null } | null = null;
+let lastVersion: { value: string | null; ts: number } | null = null;
 
 export function resetEpochEciMemoryCache() {
   memory = null;
+  lastVersion = null;
 }
 
 /**
- * Epoch Capabilities Index for every matched model, from D1 (cached 6h per
- * isolate and per colo). Under `next dev` only, a missing, failing or empty
- * D1 falls back to Epoch's archive. Never throws; an empty table is a failure
- * because nothing can be ranked without it.
+ * The newest epoch_scores write, checked at most every few minutes per isolate.
+ * The sync rewrites every row in one pass, so this changes whenever it runs.
+ */
+async function storedVersion(): Promise<string | null> {
+  if (lastVersion && Date.now() - lastVersion.ts < VERSION_CHECK_S * 1000) return lastVersion.value;
+  const rows = await d1Query<{ v: string | null }>("select max(updated_at) as v from epoch_scores");
+  lastVersion = { value: rows[0]?.v ?? null, ts: Date.now() };
+  return lastVersion.value;
+}
+
+/**
+ * Epoch Capabilities Index for every matched model, from D1. Cached per isolate
+ * and per colo under a key that includes the latest sync time, so a sync shows
+ * within minutes instead of after the 6h TTL. Under `next dev` only, a missing,
+ * failing or empty D1 falls back to Epoch's archive. Never throws; an empty
+ * table is a failure because nothing can be ranked without it.
  */
 export async function loadEpochEci(): Promise<EciLoad> {
-  if (memory && Date.now() - memory.ts < TTL_S * 1000) {
-    return { ok: true, ...memory.data, source: memory.source };
-  }
   let error = "D1 is not configured";
   if (d1Available()) {
     try {
+      const version = await storedVersion();
+      if (memory?.source === "d1" && memory.version === version && Date.now() - memory.ts < TTL_S * 1000) {
+        return { ok: true, ...memory.data, source: "d1" };
+      }
       // An empty table (sync not run yet) is cached briefly so it is retried soon.
-      const data = await cachedJson(ECI_CACHE_KEY, (d) => (Object.keys(d.byId).length ? TTL_S : 300), eciFromD1);
+      const data = await cachedJson(
+        `${ECI_CACHE_KEY}:${version ?? "none"}`,
+        (d) => (Object.keys(d.byId).length ? TTL_S : 300),
+        eciFromD1
+      );
       if (Object.keys(data.byId).length > 0) {
-        memory = { data, source: "d1", ts: Date.now() };
+        memory = { data, source: "d1", ts: Date.now(), version };
         return { ok: true, ...data, source: "d1" };
       }
       error = "no Epoch Capabilities Index scores stored yet";
@@ -145,9 +167,12 @@ export async function loadEpochEci(): Promise<EciLoad> {
     }
   }
   if (process.env.NODE_ENV === "development") {
+    if (memory?.source === "zip" && Date.now() - memory.ts < TTL_S * 1000) {
+      return { ok: true, ...memory.data, source: "zip" };
+    }
     try {
       const data = await eciFromZip();
-      memory = { data, source: "zip", ts: Date.now() };
+      memory = { data, source: "zip", ts: Date.now(), version: null };
       return { ok: true, ...data, source: "zip" };
     } catch (err) {
       unstable_rethrow(err);

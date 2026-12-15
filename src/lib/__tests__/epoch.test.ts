@@ -20,7 +20,7 @@ import {
   wantedEpochFile,
 } from "../epoch";
 import { buildMatchIndex } from "../modelMatch";
-import { getEpochForModel } from "../epochData";
+import { getEpochForModel, loadEpochEci, resetEpochEciMemoryCache } from "../epochData";
 
 const d1 = vi.mocked(d1Query);
 
@@ -175,5 +175,64 @@ describe("getEpochForModel", () => {
     vi.stubEnv("CLOUDFLARE_API_TOKEN", "");
     expect(await getEpochForModel("openai/gpt-5")).toEqual([]);
     expect(d1).not.toHaveBeenCalled();
+  });
+});
+
+describe("loadEpochEci", () => {
+  const eciRow = (id: string, score: number) => ({
+    model_id: id,
+    scores: JSON.stringify([
+      {
+        benchmark: ECI_NAME,
+        label: "Epoch Capabilities Index (ECI)",
+        score,
+        kind: "index",
+        stderr: null,
+        ciLow: score - 3,
+        ciHigh: score + 3,
+        date: "2026-12-11",
+        url: "https://epoch.ai/benchmarks/eci",
+        logUrl: null,
+        version: id,
+      },
+    ]),
+  });
+
+  beforeEach(() => {
+    vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "acct");
+    vi.stubEnv("CLOUDFLARE_D1_DATABASE_ID", "db");
+    vi.stubEnv("CLOUDFLARE_API_TOKEN", "token");
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-15T12:00:00Z"));
+    d1.mockReset();
+    resetEpochEciMemoryCache();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  });
+
+  it("picks up a new sync within minutes instead of after the 6h TTL", async () => {
+    d1.mockImplementation(async (sql: string) =>
+      sql.includes("max(updated_at)") ? [{ v: "2026-12-15T06:00:00Z" }] : [eciRow("openai/gpt-6.2-astra", 170.77)]
+    );
+    const first = await loadEpochEci();
+    expect(first.ok && Object.keys(first.byId)).toEqual(["openai/gpt-6.2-astra"]);
+
+    // Same sync: served from memory, no second read of the rows.
+    const rowReads = () => d1.mock.calls.filter(([sql]) => !String(sql).includes("max(updated_at)")).length;
+    await loadEpochEci();
+    expect(rowReads()).toBe(1);
+
+    // A later sync wrote GPT-6.3 Astra's ECI.
+    d1.mockImplementation(async (sql: string) =>
+      sql.includes("max(updated_at)")
+        ? [{ v: "2026-12-15T21:33:52Z" }]
+        : [eciRow("openai/gpt-6.2-astra", 170.77), eciRow("openai/gpt-6.3-astra", 174.91)]
+    );
+    vi.advanceTimersByTime(6 * 60 * 1000);
+    const next = await loadEpochEci();
+    expect(next.ok && next.byId["openai/gpt-6.3-astra"]).toBeTruthy();
+    expect(rowReads()).toBe(2);
   });
 });
