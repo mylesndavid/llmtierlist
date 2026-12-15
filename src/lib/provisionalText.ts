@@ -77,6 +77,9 @@ export function provisionalMethodText(eci: number, info: ProvisionalInfo): strin
   return (
     `ECI ${round1(eci)} is the median of ${info.rows.length} predictions, one per benchmark, each a straight-line fit ` +
     `from Epoch's score to ECI over the models with an ECI that Epoch ran on it (${n} models in all)${clamp}. ` +
-    `Scores are scaled as Epoch scales them for the index (0% = random guessing, 100% = the benchmark's ceiling): ${rows}.`
+    `Scores are scaled as Epoch scales them for the index (0% = random guessing, 100% = the benchmark's ceiling): ${rows}.` +
+    (info.atCeiling?.length
+      ? ` Left out because it scored at the ceiling, which only shows a lower bound: ${info.atCeiling.join(", ")}.`
+      : "")
   );
 }

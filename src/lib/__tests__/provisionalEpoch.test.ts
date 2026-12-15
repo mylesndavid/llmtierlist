@@ -4,6 +4,7 @@ import {
   CLAMP_MARGIN,
   EPOCH_RESULTS_SOURCE,
   MIN_EPOCH_MODELS,
+  SATURATED_AT,
   computeEpochProvisionals,
   eciBenchmarks,
   eciByEpochModel,
@@ -128,6 +129,21 @@ describe("provisionalFromEpoch on GPT-6.3 Astra", () => {
     const sorted = r.info.rows.map((x) => x.predicted).sort((a, b) => a - b);
     const mid = sorted.length >> 1;
     expect(r.info.raw).toBeCloseTo(sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2, 9);
+  });
+
+  it("leaves out benchmarks where it scored at the ceiling", () => {
+    expect(r.info.rows.map((x) => x.benchmark)).toEqual(["Chess Puzzles", "Mystery Game Puzzles", "Furniture Assembly"]);
+    expect(r.info.rows.every((x) => x.target < SATURATED_AT)).toBe(true);
+    expect(r.info.atCeiling).toEqual(["GPQA Diamond", "FrontierMath Tiers 1-3", "OTIS Mock AIME 2024-2025", "EBR-bench"]);
+  });
+
+  it("uses the ceiling benchmarks when too few others are left", () => {
+    const runs = astraRuns();
+    const fewer = { ...runs, "Chess Puzzles": [], "Mystery Game Puzzles": [] };
+    const f = provisionalFromEpoch(fewer, BENCHMARKS, ECI, null);
+    if (!f.ok) throw new Error(f.reason);
+    expect(f.info.rows.length).toBe(5);
+    expect(f.info.atCeiling).toBeUndefined();
   });
 
   it("counts the benchmarks and compared models instead of listing hundreds of names", () => {
@@ -301,6 +317,7 @@ describe("display text", () => {
     expect(t).toContain(`median of ${n} predictions`);
     expect(t).toContain("GPQA Diamond");
     expect(t).toContain("24 models in all");
+    expect(t).toContain("Left out because it scored at the ceiling");
   });
 });
 

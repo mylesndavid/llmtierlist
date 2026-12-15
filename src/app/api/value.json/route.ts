@@ -89,6 +89,7 @@ export async function GET() {
                 clamped: r.model.eci.provisional.clamped ?? false,
                 compared: r.model.eci.provisional.compared,
                 compared_count: r.model.eci.provisional.comparedCount ?? r.model.eci.provisional.compared.length,
+                ...(r.model.eci.provisional.atCeiling ? { at_ceiling: r.model.eci.provisional.atCeiling } : {}),
                 rows: r.model.eci.provisional.rows.map((x) => ({
                   benchmark: x.benchmark,
                   section: x.section,

@@ -94,6 +94,8 @@ export interface ProvisionalInfo {
   compared: ProvisionalCompared[];
   /** how many models with an ECI the used rows were fitted over, when `compared` is not listed */
   comparedCount?: number;
+  /** benchmarks left out because the model scored at their ceiling (Epoch's results only) */
+  atCeiling?: string[];
   /** median of the row predictions before clamping */
   raw?: number;
   /** the clamp moved the estimate */
@@ -476,6 +478,13 @@ export function fitProvisional(calib: CalibrationRow[], minModels: number): Prov
 
 // ---------------------------------------------------------------- Epoch's own results
 
+/**
+ * A scaled score at or above this is at the benchmark's ceiling. Leaving those
+ * benchmarks out cut the leave-one-out error for models with ECI 160+ from
+ * 1.65 to 1.16 points (bias −1.52 to −0.99) on Epoch's 2026-12-15 data.
+ */
+export const SATURATED_AT = 0.99;
+
 /** Reasoning settings to read a new model's score from, in order; failing all, its best run. */
 export const EPOCH_RUN_PREFERENCE = ["max", "xhigh", "high"] as const;
 
@@ -547,7 +556,9 @@ export function eciByEpochModel(eciCsv: string): Map<string, number> {
  * put in its index. For each of Epoch's index benchmarks the model has a run
  * on, its score (from preferredRun, scaled as the index scales it) is placed
  * on a line from score to ECI fitted over every model with an ECI on that
- * benchmark (at least MIN_EPOCH_MODELS). Then the shared median and clamp.
+ * benchmark (at least MIN_EPOCH_MODELS). Benchmarks where the model scored at
+ * the ceiling are left out unless fewer than MIN_ROWS others remain. Then the
+ * shared median and clamp.
  */
 export function provisionalFromEpoch(
   runs: Record<string, Array<{ version: string; score: number }>>,
@@ -568,8 +579,15 @@ export function provisionalFromEpoch(
     });
   }
   if (calib.length === 0) return { ok: false, reason: "no runs on Epoch's index benchmarks" };
-  const fit = fitProvisional(calib, MIN_EPOCH_MODELS);
+  // A score at the ceiling only says "at least this good": the line puts it
+  // where the models that merely reached the ceiling sit, so it pulls a new
+  // frontier model down. Leave those benchmarks out while enough others remain.
+  const open = calib.filter((c) => c.target < SATURATED_AT);
+  const openFit = fitProvisional(open, MIN_EPOCH_MODELS);
+  const fit = openFit.ok ? openFit : fitProvisional(calib, MIN_EPOCH_MODELS);
   if (!fit.ok) return fit;
+  const used = new Set(fit.rows.map((r) => r.benchmark));
+  const atCeiling = openFit.ok ? calib.filter((c) => c.target >= SATURATED_AT && !used.has(c.benchmark)).map((c) => c.benchmark) : [];
   return {
     ok: true,
     value: fit.value,
@@ -581,6 +599,7 @@ export function provisionalFromEpoch(
       rows: fit.rows.map((r) => ({ ...r, n: r.models.length, models: [] })),
       compared: [],
       comparedCount: fit.compared.length,
+      ...(atCeiling.length ? { atCeiling } : {}),
       raw: fit.raw,
       clamped: fit.clamped,
       date,
